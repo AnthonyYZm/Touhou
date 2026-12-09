@@ -1,9 +1,12 @@
 #pragma once
 #pragma execution_character_set("utf-8")
 #include "Role.h"
+#include "FrameClock.h"
 #include "Bullet.h"
 #include <map>
 #include <functional>
+#include <memory>
+#include <vector>
 
 enum class eType : int {
 	normal = 0,
@@ -19,7 +22,9 @@ enum class MotionState {
 	EXITING
 };
 
-class Enemy;	
+class Enemy;
+class BossController;
+struct BossPhase;
 
 // 定义移动策略函数签名：接收 自身指针 和 存活时间(ms)
 using MoveStrategy = std::function<void(Enemy*, int)>;
@@ -37,10 +42,11 @@ class Enemy : public Role {
 	static bool resLoaded;
 	int actionState;
 	
-	DWORD te1, te2;
+	std::int64_t te1, te2;
 	IMAGE enemy1, Elf;	
 	static IMAGE imgSpellCircle;
 	float spellAngle = 0.0f;
+	std::unique_ptr<BossController> bossController;
 
 protected:
 
@@ -51,13 +57,12 @@ protected:
 public:
 
 	MoveStrategy mover; 
-	DWORD birthTime; 
+	std::int64_t birthFrame; 
 	eType type;
 	static const int bossFrameW = 64; 
 	static const int bossFrameH = 85; 
 	int texWidth;
 	int texHeight;
-	int currentPhaseIdx;
 	int moveCount;
 	MotionState motionState;
 	int motionSegment;
@@ -66,13 +71,22 @@ public:
 	int col, frame, row, sx, sy;
 	int width, height;
 	int maxHp;
-	int phase;
 	
 	static std::map<eType, float> speedMap; 
 	std::vector<BarrageTask> tasks;
 
 	void draw() override;
 	virtual void move() override;
+		// 带逻辑帧参数的入口：战斗主循环调用这个，move() 只是它的无参转发。
+		void move(std::int64_t frame);
+	~Enemy() override;
+	void configureBossPhases(std::vector<BossPhase> phases,
+		std::function<void(float, float, int)> onPhaseEvent = {});
+	bool hasBossController() const { return static_cast<bool>(bossController); }
+	bool isSpellCardState() const;
+	int getSpellID() const;
+	int getPhaseMaxHp() const;
+	int getPhaseTimeLeft() const;
 	void InitRound();
 	bool checkEnemyClear();
 	bool isFire() const { return fire; }

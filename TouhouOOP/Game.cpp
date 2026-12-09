@@ -3,6 +3,7 @@
 #include <thread>
 #include <mmsystem.h>
 #include <iostream>
+#include <utility>
 #pragma comment(lib, "winmm.lib")
 
 
@@ -10,6 +11,7 @@ int Game::bulletLevel = 1;
 AudioManager Game::Audio;
 EffectManager Game::Effects;
 BackgroundManager Game::BG;
+const int sanaePlaying = 1;
 
 Game::Game() {
 
@@ -23,7 +25,6 @@ Game::Game() {
 	Audio.init();
 	Effects.init();
 	BG.init();
-	InitBarrageHandlers(); // 构建弹幕分发表
 
 	// 初始化状态为主菜单
 	currentState = GameState::MAIN_MENU;
@@ -67,6 +68,10 @@ void Game::Touhou() {
 	offBmp = CreateCompatibleBitmap(easxDC, screenWidth, screenHeight);
 	offOld = (HBITMAP)SelectObject(offDC, offBmp);
 
+	// 图形环境就绪后再预热弹幕池：构造函数会加载子弹纹理，必须在 initgraph 之后。
+	// 放在这里只执行一次，避免在 Boss 换阶段或刷波时触发分配尖峰。
+	Barr.warmPool(512);
+
 	using clock = std::chrono::high_resolution_clock;
 	constexpr auto TARGET_FRAME_TIME = std::chrono::microseconds(1000000 / 60);
 	constexpr auto SLEEP_THRESHOLD = std::chrono::microseconds(2000);
@@ -87,8 +92,8 @@ void Game::Touhou() {
 			BG.update();
 			BG.draw();
 			HandleRound();
-			Effects.update();
-			Effects.draw();
+			Effects.update(static_cast<std::int64_t>(worldFrame));
+			Effects.draw(static_cast<std::int64_t>(worldFrame));
 			HeroControl();
 			Bullets();
 			drawUI();
@@ -143,19 +148,13 @@ void Game::HandleRound() {
 		},
 		[this](const StageEvent& event) {
 			switch (event.type) {
-			case StageEventType::SpawnGroup:
-				// 把静态生成配置交给 EnemyManager。
-				E.scheduleSpawnGroup(event.spawnGroup, worldFrame);
+			case StageEventType::SpawnWave:
+				E.scheduleSpawnWave(event.spawnWave, worldFrame);
 				break;
 
 			case StageEventType::RetreatNonBossEnemies:
 				// 让现存非 Boss 敌人停止攻击并进入离场移动。
-				E.retreatNonBossEnemies();
-				break;
-
-			case StageEventType::Callback:
-				// 执行该事件配置的回调，例如创建 Boss。
-				if (event.callback) event.callback();
+				E.retreatNonBossEnemies(static_cast<std::int64_t>(worldFrame));
 				break;
 
 			case StageEventType::WaitForEnemiesClear:
@@ -197,7 +196,15 @@ void Game::handleBGM() {
 namespace {
     constexpr int StageOpeningDelayMs = 1000; // 普通关开场等待 1 秒
 
-	// factory function
+	StageEvent MakeStageWave(int startTime, std::vector<EnemySpawnDef> members) {
+		StageEvent event;
+		event.frame = GameFramesFromMilliseconds(static_cast<std::uint64_t>(
+			(std::max)(0, startTime) + StageOpeningDelayMs));
+		event.type = StageEventType::SpawnWave;
+		event.spawnWave.members = std::move(members);
+		return event;
+	}
+
     StageEvent MakeStageSpawn(
         int startTime,       // 关卡表中的时间，毫秒
         int count,           // 敌人数
@@ -209,44 +216,34 @@ namespace {
         const MoveStrategy& movement, // 出生后的移动轨迹
         const std::vector<BarrageTask>& tasks = {}) { // 初始弹幕任务，可省略
 
-        StageEvent event;
-
-        // 普通关所有出场时间自动加 1 秒开场等待。
-        event.frame = GameFramesFromMilliseconds(
-            static_cast<std::uint64_t>(
-                startTime + StageOpeningDelayMs));
-
-        event.type = StageEventType::SpawnGroup;
-
-        // 将参数存入敌人组配置。
-        event.spawnGroup.count = count;
-        event.spawnGroup.intervalMs = interval;
-        event.spawnGroup.type = type;
-        event.spawnGroup.hp = hp;
-        event.spawnGroup.startX = startX;
-        event.spawnGroup.startY = startY;
-        event.spawnGroup.moveLogic = movement;
-        event.spawnGroup.initTasks = tasks;
-
-        return event;
+		std::vector<EnemySpawnDef> members;
+		const int safeCount = (std::max)(0, count);
+		const std::uint64_t intervalFrames = GameFramesFromMilliseconds(
+			static_cast<std::uint64_t>((std::max)(0, interval)));
+		members.reserve(static_cast<std::size_t>(safeCount));
+		for (int i = 0; i < safeCount; ++i) {
+			EnemySpawnDef member;
+			member.delayFrames = intervalFrames * static_cast<std::uint64_t>(i);
+			member.hp = hp;
+			member.type = type;
+			member.startX = startX;
+			member.startY = startY;
+			member.moveLogic = movement;
+			member.initTasks = tasks;
+			members.push_back(std::move(member));
+		}
+		return MakeStageWave(startTime, std::move(members));
     }
 
     // 创建需要在敌人停留阶段发射的弹幕任务。
-    BarrageTask MakeHoldingTask(
-        int type,        // bType 弹幕类型
-        int interval,    // 发射间隔，毫秒
-        float speed,     // 子弹速度
-        float omega,     // 子弹旋转/角速度参数
-        int num,         // 每次发射的子弹数
-        int r,            // 弹幕半径或该弹幕类型对应的距离参数
-        int dir,          // 旋转/发射方向
-        float acc,        // 子弹加速度参数
-        int style,        // BulletStyle 子弹样式
-        int startDelay = 0) { // 敌人出生后首次发射的额外延迟，毫秒
-        BarrageTask task(type, interval, speed, omega, num,
-            r, dir, 0, 0, acc, 1, 0, style);
+    // omega 是每发角度增量；dir 决定旋转方向；startDelay 让多组任务错开首发。
+    BarrageTask MakeHoldingTask(const ShotPattern& pattern, int interval, float omega,
+        int startDelay = 0, int dir = 1) {
+        BarrageTask task(pattern, interval);
         task.requireHolding = true; // 敌人进入停留状态后才允许发射
-        task.startDelay = startDelay;
+        task.omega = omega;
+        task.dir = dir;
+        task.startDelay = FramesFromMs(startDelay);
         return task;
     }
 }
@@ -256,10 +253,10 @@ void Game::InitStageDemo(std::vector<StageEvent>& events) {
     const float right = (float)Right; // 游戏区域右边界
     const float top = (float)TopEdge; // 游戏区域上边界
     const float centreX = LeftEdge + WIDTH * 0.5f; // 游戏区域水平中心
-
+	/*
     // 0-12s：双列开场，低速直线弹仅用于教学。
     const std::vector<BarrageTask> openingTasks = { // 开场普通敌人携带的低频直线弹
-        BarrageTask((int)bType::down_st, 1650, 2.0f, 0.0f, 1, 0, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::GREEN_)
+        BarrageTask(BulletPatterns::Down(2.0f, BulletStyle::GREEN_), 1650)
     };
     events.push_back(MakeStageSpawn(0, 8, 450, eType::normal, 1, left - 40.0f, top + 80.0f,
         Moves::BezierPass({ left - 40.0f, top + 80.0f }, { left + 80.0f, top + 110.0f },
@@ -270,7 +267,7 @@ void Game::InitStageDemo(std::vector<StageEvent>& events) {
 
     // 12-27s：燕返交叉，仅在贝塞尔中段发射少量放射弹。
     const std::vector<BarrageTask> swallowTasks = { // 燕返编队携带的少量放射弹
-        BarrageTask((int)bType::firework, 2500, 2.15f, 0.0f, 6, 0, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::BLUE_)
+        BarrageTask(BulletPatterns::Mill(2.15f, 6, BulletStyle::BLUE_), 2500)
     };
     events.push_back(MakeStageSpawn(12000, 10, 500, eType::normal, 1, left - 45.0f, top + 150.0f,
         Moves::BezierPass({ left - 45.0f, top + 150.0f }, { left + 190.0f, top + 40.0f },
@@ -280,10 +277,10 @@ void Game::InitStageDemo(std::vector<StageEvent>& events) {
             { left + 190.0f, top + 340.0f }, { left - 70.0f, top + 220.0f }, 6200, true, 0.35f, 0.65f), swallowTasks));
 
     // 27-42s：三点花阵，精英仅在停稳后发射，首发依次错开 0/300/600ms。
-    BarrageTask flowerLeft = MakeHoldingTask((int)bType::firework, 1500, 2.25f, 0.0f, 8, 0, 1, 0.0f, (int)BulletStyle::BLUE_, 0); // 左侧停留精英的蓝色花弹
-    BarrageTask flowerCenterBlue = MakeHoldingTask((int)bType::firework, 1700, 2.1f, 0.0f, 7, 0, 1, 0.0f, (int)BulletStyle::BLUE_, 300); // 中央精英第一组花弹
-    BarrageTask flowerCenterRed = MakeHoldingTask((int)bType::firework, 1700, 2.1f, 0.0f, 7, 0, 1, 0.0f, (int)BulletStyle::RED_, 600); // 中央精英错开发射的红色花弹
-    BarrageTask flowerRight = MakeHoldingTask((int)bType::firework, 1500, 2.25f, 0.0f, 8, 0, 1, 0.0f, (int)BulletStyle::RED_, 300); // 右侧停留精英的红色花弹
+    BarrageTask flowerLeft = MakeHoldingTask(BulletPatterns::Mill(2.25f, 8, BulletStyle::BLUE_), 1500, 0.0f, 0); // 左侧停留精英的蓝色花弹
+    BarrageTask flowerCenterBlue = MakeHoldingTask(BulletPatterns::Mill(2.1f, 7, BulletStyle::BLUE_), 1700, 0.0f, 300); // 中央精英第一组花弹
+    BarrageTask flowerCenterRed = MakeHoldingTask(BulletPatterns::Mill(2.1f, 7, BulletStyle::RED_), 1700, 0.0f, 600); // 中央精英错开发射的红色花弹
+    BarrageTask flowerRight = MakeHoldingTask(BulletPatterns::Mill(2.25f, 8, BulletStyle::RED_), 1500, 0.0f, 300); // 右侧停留精英的红色花弹
     events.push_back(MakeStageSpawn(27000, 1, 0, eType::elf, 20, left + 90.0f, top - 50.0f,
         Moves::EnterHoldExit({ left + 90.0f, top - 50.0f }, { left + 160.0f, top + 175.0f }, 1800, 8500, 180.0f), { flowerLeft }));
     events.push_back(MakeStageSpawn(27300, 1, 0, eType::elf, 20, centreX, top - 60.0f,
@@ -293,36 +290,44 @@ void Game::InitStageDemo(std::vector<StageEvent>& events) {
 
     // 42-57s：中央风廊。两列反相折返，中心始终没有生成源。
     const std::vector<BarrageTask> windLeftTasks = { // 左侧风廊敌人发射蓝色直线弹
-        BarrageTask((int)bType::down_st, 1350, 2.35f, 0.0f, 1, 0, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::BLUE_)
+        BarrageTask(BulletPatterns::Down(2.35f, BulletStyle::BLUE_), 1350)
     };
     const std::vector<BarrageTask> windRightTasks = { // 右侧风廊敌人发射红色直线弹
-        BarrageTask((int)bType::down_st, 1350, 2.35f, 0.0f, 1, 0, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::RED_)
+        BarrageTask(BulletPatterns::Down(2.35f, BulletStyle::RED_), 1350)
     };
     events.push_back(MakeStageSpawn(42000, 11, 520, eType::normal, 1, left + 150.0f, top - 35.0f,
         Moves::ZigzagDive(left + 165.0f, top - 35.0f, 72.0f, 1700, 205.0f, 0.0f), windLeftTasks));
     events.push_back(MakeStageSpawn(42000, 11, 520, eType::normal, 1, right - 150.0f, top - 35.0f,
         Moves::ZigzagDive(right - 165.0f, top - 35.0f, 72.0f, 1700, 205.0f, PI), windRightTasks));
-    BarrageTask sideAim = MakeHoldingTask((int)bType::pincer_aim, 2600, 3.3f, 0.0f, 1, 34, 1, 0.0f, (int)BulletStyle::GREEN_, 500); // 两侧停留精英的延迟自机狙
+    BarrageTask sideAim = MakeHoldingTask(BulletPatterns::Aimed(3.3f, 34, 1, BulletStyle::GREEN_), 2600, 0.0f, 500); // 两侧停留精英的延迟自机狙
     events.push_back(MakeStageSpawn(44700, 1, 0, eType::elf, 28, left - 40.0f, top + 190.0f,
         Moves::EnterHoldExit({ left - 40.0f, top + 190.0f }, { left + 78.0f, top + 205.0f }, 1400, 7200, 190.0f), { sideAim }));
     events.push_back(MakeStageSpawn(45100, 1, 0, eType::elf, 28, right + 40.0f, top + 190.0f,
         Moves::EnterHoldExit({ right + 40.0f, top + 190.0f }, { right - 78.0f, top + 205.0f }, 1400, 7200, 190.0f), { sideAim }));
 
     // 57-72s：环祭编队，八个护卫只移动，中央精英停稳后低密度发射。
-    BarrageTask ritualRing = MakeHoldingTask((int)bType::circle_mill, 3000, 2.1f, 0.0f, 12, 72, 1, 0.0f, (int)BulletStyle::GREEN_, 300); // 中央精英的环形弹
-    BarrageTask ritualAim = MakeHoldingTask((int)bType::pincer_aim, 3600, 3.1f, 0.0f, 1, 46, 1, 0.0f, (int)BulletStyle::RED_, 1000); // 中央精英的延迟瞄准弹
+    BarrageTask ritualRing = MakeHoldingTask(BulletPatterns::Ring(2.1f, 72, 12, BulletStyle::GREEN_), 3000, 0.0f, 300); // 中央精英的环形弹
+    BarrageTask ritualAim = MakeHoldingTask(BulletPatterns::Aimed(3.1f, 46, 1, BulletStyle::RED_), 3600, 0.0f, 1000); // 中央精英的延迟瞄准弹
     events.push_back(MakeStageSpawn(57000, 1, 0, eType::elf, 30, centreX, top - 60.0f,
         Moves::EnterHoldExit({ centreX, top - 60.0f }, { centreX, top + 145.0f }, 1700, 9000, 180.0f), { ritualRing, ritualAim }));
-    for (int i = 0; i < 8; ++i) {
+	std::vector<EnemySpawnDef> ringGuardians;
+	ringGuardians.reserve(8);
+	for (int i = 0; i < 8; ++i) {
         const float angle = i * (2.0f * PI / 8.0f); // 第 i 个护卫在环形编队中的角度
-        events.push_back(MakeStageSpawn(57400, 1, 0, eType::normal, 7,
-            centreX + 150.0f * cos(angle), top + 150.0f + 70.0f * sin(angle),
-            Moves::OrbitThenExit({ centreX, top + 155.0f }, 150.0f, 70.0f, 7000, angle, (i % 2) == 0)));
+		EnemySpawnDef guardian;
+		guardian.hp = 7;
+		guardian.type = eType::normal;
+		guardian.startX = centreX + 150.0f * cos(angle);
+		guardian.startY = top + 150.0f + 70.0f * sin(angle);
+		guardian.moveLogic = Moves::OrbitThenExit(
+			{ centreX, top + 155.0f }, 150.0f, 70.0f, 7000, angle, (i % 2) == 0);
+		ringGuardians.push_back(std::move(guardian));
     }
+	events.push_back(MakeStageWave(57400, std::move(ringGuardians)));
 
     // 72-87s：蛇行突击，左右入口交替，每只仅有一到两次自机狙机会。
     const std::vector<BarrageTask> snakeAim = { // 蛇行普通敌人携带的低频瞄准弹
-        BarrageTask((int)bType::pincer_aim, 2500, 3.4f, 0.0f, 1, 0, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::GREEN_)
+        BarrageTask(BulletPatterns::Aimed(3.4f, 0, 1, BulletStyle::GREEN_), 2500)
     };
     events.push_back(MakeStageSpawn(72000, 15, 1000, eType::normal, 1, left + 105.0f, top - 40.0f,
         Moves::ZigzagDive(left + 125.0f, top - 40.0f, 95.0f, 1500, 235.0f, 0.0f), snakeAim));
@@ -330,8 +335,8 @@ void Game::InitStageDemo(std::vector<StageEvent>& events) {
         Moves::ZigzagDive(right - 125.0f, top - 40.0f, 95.0f, 1500, 235.0f, PI), snakeAim));
 
     // 87-103s：镜门夹击，四只精英分两批镜像停稳后发射低密度曲线弹。
-    BarrageTask blueGate = MakeHoldingTask((int)bType::curved_petal, 2800, 2.0f, 9.0f, 6, 720, 1, 0.007f, (int)BulletStyle::BLUE_, 0); // 镜门左侧精英发射的蓝色曲线弹
-    BarrageTask redGate = MakeHoldingTask((int)bType::curved_petal, 2800, 2.0f, 9.0f, 6, 720, -1, 0.007f, (int)BulletStyle::RED_, 300); // 镜门右侧精英反向发射红色曲线弹
+    BarrageTask blueGate = MakeHoldingTask(BulletPatterns::Petal(2.0f, 6, 0.007f, 720, +1, BulletStyle::BLUE_), 2800, 9.0f, 0); // 镜门左侧精英发射的蓝色曲线弹
+    BarrageTask redGate = MakeHoldingTask(BulletPatterns::Petal(2.0f, 6, 0.007f, 720, -1, BulletStyle::RED_), 2800, 9.0f, 300, -1); // 镜门右侧精英反向发射红色曲线弹
     events.push_back(MakeStageSpawn(87000, 1, 0, eType::elf, 35, left - 50.0f, top + 140.0f,
         Moves::EnterHoldExit({ left - 50.0f, top + 140.0f }, { left + 125.0f, top + 155.0f }, 1500, 7600, 185.0f), { blueGate }));
     events.push_back(MakeStageSpawn(87000, 1, 0, eType::elf, 35, right + 50.0f, top + 140.0f,
@@ -342,30 +347,35 @@ void Game::InitStageDemo(std::vector<StageEvent>& events) {
         Moves::EnterHoldExit({ right + 50.0f, top + 215.0f }, { right - 190.0f, top + 215.0f }, 1500, 7200, 190.0f), { redGate }));
 
     // 103-116s：万华终幕。FigureEight 每 3 秒切换 segment，二者交换曲线/环绕弹。
-    BarrageTask figurePetal = MakeHoldingTask((int)bType::curved_petal, 2500, 2.05f, 10.0f, 7, 760, 1, 0.008f, (int)BulletStyle::BLUE_, 0); // 八字轨迹一侧使用的曲线弹
+    BarrageTask figurePetal = MakeHoldingTask(BulletPatterns::Petal(2.05f, 7, 0.008f, 760, +1, BulletStyle::BLUE_), 2500, 10.0f, 0); // 八字轨迹一侧使用的曲线弹
     figurePetal.requireHolding = false;
     figurePetal.requiredMotionSegment = 0;
-    BarrageTask figureOrbit = MakeHoldingTask((int)bType::orbit_release, 3200, 2.55f, 0.042f, 12, 760, -1, 0.16f, (int)BulletStyle::RED_, 0); // 八字轨迹另一阶段使用的环绕弹
+    BarrageTask figureOrbit = MakeHoldingTask(BulletPatterns::OrbitRelease(2.55f, 0.042f, 12, 760, -1, 0.16f, BulletStyle::RED_), 3200, 0.0f, 0); // 八字轨迹另一阶段使用的环绕弹
     figureOrbit.requireHolding = false;
     figureOrbit.requiredMotionSegment = 1;
     events.push_back(MakeStageSpawn(103000, 1, 0, eType::elf, 30, centreX - 125.0f, top + 160.0f,
         Moves::FigureEight({ centreX - 115.0f, top + 175.0f }, 105.0f, 48.0f, 5200, 0.0f, 11000, 210.0f), { figurePetal, figureOrbit }));
-    figurePetal.style = (int)BulletStyle::RED_;
-    figurePetal.requiredMotionSegment = 1;
-    figureOrbit.style = (int)BulletStyle::BLUE_;
-    figureOrbit.requiredMotionSegment = 0;
+    // 第二只敌人走同一套八字轨迹，但配色与路点段都交换过来，
+    // 因此弹型要在创建时就分开，不能再靠改 style 字段复用同一条任务。
+    BarrageTask figurePetal2 = MakeHoldingTask(BulletPatterns::Petal(2.05f, 7, 0.008f, 760, +1, BulletStyle::RED_), 2500, 10.0f, 0);
+    figurePetal2.requireHolding = false;
+    figurePetal2.requiredMotionSegment = 1;
+    BarrageTask figureOrbit2 = MakeHoldingTask(BulletPatterns::OrbitRelease(2.55f, 0.042f, 12, 760, -1, 0.16f, BulletStyle::BLUE_), 3200, 0.0f, 0);
+    figureOrbit2.requireHolding = false;
+    figureOrbit2.requiredMotionSegment = 0;
     events.push_back(MakeStageSpawn(103000, 1, 0, eType::elf, 48, centreX + 125.0f, top + 160.0f,
-        Moves::FigureEight({ centreX + 115.0f, top + 175.0f }, 105.0f, 48.0f, 5200, PI, 11000, 210.0f), { figurePetal, figureOrbit }));
+        Moves::FigureEight({ centreX + 115.0f, top + 175.0f }, 105.0f, 48.0f, 5200, PI, 11000, 210.0f), { figurePetal2, figureOrbit2 }));
     events.push_back(MakeStageSpawn(105000, 4, 550, eType::normal, 1, left - 35.0f, top + 90.0f,
         Moves::BezierPass({ left - 35.0f, top + 90.0f }, { left + 65.0f, top + 35.0f },
             { left + 80.0f, Bottom - 80.0f }, { left - 80.0f, Bottom + 30.0f }, 6000)));
     events.push_back(MakeStageSpawn(105000, 4, 550, eType::normal, 1, right + 35.0f, top + 90.0f,
         Moves::BezierPass({ right + 35.0f, top + 90.0f }, { right - 65.0f, top + 35.0f },
             { right - 80.0f, Bottom - 80.0f }, { right + 80.0f, Bottom + 30.0f }, 6000)));
-
+	*/
     // 116s：停止生成并让场上非 Boss 敌人离场；清场后继续到 Boss 事件。
+
     StageEvent retreat;
-    retreat.frame = GameFramesFromMilliseconds(117000);
+    retreat.frame = GameFramesFromMilliseconds(sanaePlaying);
     retreat.type = StageEventType::RetreatNonBossEnemies;
     events.push_back(retreat);
 
@@ -379,41 +389,39 @@ void Game::InitStageDemo(std::vector<StageEvent>& events) {
 void Game::InitNormalLevels() {
     std::vector<StageEvent> events;
     InitStageDemo(events);
-    AddSanaeBossEvent(events, false,
-        GameFramesFromMilliseconds(117000 + 2500));
-    stageTimeline.Load(std::move(events));
-}
-void Game::InitAILevel() {
-    std::vector<StageEvent> events;
-    AddSanaeBossEvent(events, true, GameFramesFromMilliseconds(2500));
+    AddSanaeBossEvent(events,
+        GameFramesFromMilliseconds(sanaePlaying + 2500));
     stageTimeline.Load(std::move(events));
 }
 
-void Game::AddSanaeBossEvent(std::vector<StageEvent>& events, bool aiMode, std::uint64_t frame) {
+void Game::InitAILevel() {
+    std::vector<StageEvent> events;
+    AddSanaeBossEvent(events, GameFramesFromMilliseconds(2500));
+    stageTimeline.Load(std::move(events));
+}
+
+void Game::AddSanaeBossEvent(std::vector<StageEvent>& events, std::uint64_t frame) {
     StageEvent bossEvent;
     bossEvent.frame = frame;
-    bossEvent.type = StageEventType::Callback;
-    bossEvent.callback = [this, aiMode]() {
-        Boss* boss = CreateSanaeBoss(aiMode);
-        if (boss == nullptr) return;
-        boss->alive = true;
-        E.addEnemy(boss);
-    };
+	bossEvent.type = StageEventType::SpawnWave;
+	bossEvent.spawnWave.members.push_back(MakeSanaeBossSpawn());
     events.push_back(std::move(bossEvent));
 }
 
-Boss* Game::CreateSanaeBoss(bool aiMode) {
-    // aiMode 只决定入口；普通模式和 AI 演示故意装配完全相同的阶段。
-    (void)aiMode;
-    Boss* sanae = new Boss((float)LeftEdge, (float)TopEdge);
-    sanae->type = eType::boss;
-    sanae->onEvent = [this](float x, float y, int id) {
+EnemySpawnDef Game::MakeSanaeBossSpawn() {
+	// 普通模式与 AI 演示复用阶段数据，但运行时控制器仍由各自 Enemy 持有。
+	EnemySpawnDef sanae;
+	sanae.type = eType::boss;
+	sanae.hp = 600;
+	sanae.startX = (float)LeftEdge;
+	sanae.startY = (float)TopEdge;
+	sanae.onBossEvent = [this](float x, float y, int id) {
         if (id == 1) {
             Audio.play(L"spell");
             Effects.spawn(EffectType::SPELL_CUTIN, 0, 0, false);
             Effects.spawn(EffectType::SPELL_NAME, 0, 0, false);
             BG.setMode(BGMode::BOSS_SPELL);
-            Barr.clearBarrage();
+            Barr.cancelBarrage();
         }
         else if (id == 2) {
             Audio.play(L"damage");
@@ -421,122 +429,139 @@ Boss* Game::CreateSanaeBoss(bool aiMode) {
             BG.setMode(BGMode::NORMAL);
             E.dropQueue.push_back({ x, y, 10 });
             Effects.clearSpellName();
-            Barr.clearBarrage();
+            Barr.cancelBarrage();
         }
     };
-    AddSanaeBasePhases(*sanae);
-    AddSanaeAdvancedPhases(*sanae);
+	AddSanaePhases(sanae.bossPhases);
     return sanae;
 }
 
-void Game::AddSanaeBasePhases(Boss& sanae) {
-    BossPhase p1(600, 30000, Moves::bossEnter(80.0f), false, 1, 2000);
-    p1.tasks.push_back(BarrageTask((int)bType::star_fall, 5000, 0.3f, 162.0f, 5,
-        1500, 1, 100, 0, 0.02f, 40, 15, (int)BulletStyle::BLUE_));
-    sanae.addPhase(p1);
+void Game::AddSanaePhases(std::vector<BossPhase>& phases) {
+	// Phase 1：星形开幕。40 步拼出一颗五角星，每步在 5 个环绕方位各放一颗。
+	BossPhase p1(600, 30000, Moves::bossEnter(80.0f), false, 1, 2000);
+	p1.tasks.push_back(BarrageTask(
+		BulletPatterns::Star(162.0f, 100.0f, 0.3f, 0.02f, 1500, 40, 5, BulletStyle::BLUE_),
+		5000, 40, 15));
+	phases.push_back(std::move(p1));
 
-    BossPhase p2(600, 45000, Moves::Stay(), true, 1000);
-    BarrageTask leftWindmill((int)bType::windmill_st, 40, 3.0f, 20.3f, 1,
-        0, 1, 0, 0, 0, 1, 0, (int)BulletStyle::RICE_BULE);
-    leftWindmill.anchorMode = EmitterAnchor::ENEMY_OFFSET;
-    leftWindmill.offsetX = -200;
-    BarrageTask rightWindmill((int)bType::windmill_st, 40, 3.0f, 20.3f, 1,
-        0, -1, 0, 0, 0, 1, 0, (int)BulletStyle::RICE_BULE);
-    rightWindmill.anchorMode = EmitterAnchor::ENEMY_OFFSET;
-    rightWindmill.offsetX = 200;
-    p2.tasks.push_back(leftWindmill);
-    p2.tasks.push_back(rightWindmill);
-    p2.tasks.push_back(BarrageTask((int)bType::pincer_aim, 800, 4.0f, 0.0f, 1,
-        150, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::RED_));
-    sanae.addPhase(p2);
+	// Phase 2：左右两根风车悬臂，外加低频自机狙。
+	BossPhase p2(600, 45000, Moves::Stay(), true, 1000);
+	BarrageTask leftWindmill(BulletPatterns::Mill(3.0f, 1, BulletStyle::RICE_BULE), 40);
+	leftWindmill.omega = 20.3f;
+	leftWindmill.headingBias = 1.2f;    // 保留旧版每波 +1.2° 的错位
+	leftWindmill.headingJitter = 0.55f; // 再叠一点抖动，打破单悬臂的规则空隙
+	leftWindmill.anchorMode = EmitterAnchor::ENEMY_OFFSET;
+	leftWindmill.offsetX = -200;
+	BarrageTask rightWindmill(BulletPatterns::Mill(3.0f, 1, BulletStyle::RICE_BULE), 40);
+	rightWindmill.omega = 20.3f;
+	rightWindmill.headingBias = 1.2f;
+	rightWindmill.headingJitter = 0.55f;
+	rightWindmill.dir = -1;
+	rightWindmill.anchorMode = EmitterAnchor::ENEMY_OFFSET;
+	rightWindmill.offsetX = 200;
+	p2.tasks.push_back(leftWindmill);
+	p2.tasks.push_back(rightWindmill);
+	p2.tasks.push_back(BarrageTask(BulletPatterns::Aimed(4.0f, 150, 1, BulletStyle::RED_), 800));
+	phases.push_back(std::move(p2));
 
-    BossPhase p3(600, 45000, Moves::BurstWaypointPatrol({
-        { LeftEdge + WIDTH * 0.50f, TopEdge + 120.0f },
-        { LeftEdge + WIDTH * 0.24f, TopEdge + 185.0f },
-        { LeftEdge + WIDTH * 0.76f, TopEdge + 185.0f }
-        }, 1700, 900, true), false, 0);
-    p3.tasks.push_back(BarrageTask((int)bType::windmill_switching, 100, 3.0f, 8.0f, 8,
-        200, 1, 0, 0, 0.0f, 0, 1000, (int)BulletStyle::RICE_BULE));
-    p3.tasks.push_back(BarrageTask((int)bType::windmill_switching, 100, 3.0f, 8.0f, 8,
-        200, -1, 0, 0, 0.0f, 0, 1000, (int)BulletStyle::RICE_RED));
-    sanae.addPhase(p3);
+	// Phase 3：摆头风车。扫射 1 秒后停顿 200ms 并反向，蓝红两组错开配色。
+	BossPhase p3(600, 45000, Moves::BurstWaypointPatrol({
+		{ LeftEdge + WIDTH * 0.50f, TopEdge + 120.0f },
+		{ LeftEdge + WIDTH * 0.24f, TopEdge + 185.0f },
+		{ LeftEdge + WIDTH * 0.76f, TopEdge + 185.0f }
+		}, 1700, 900, true), false, 0);
+	BarrageTask swingBlue(BulletPatterns::Mill(3.0f, 8, BulletStyle::RICE_BULE), 100, 1, 1000);
+	swingBlue.omega = 8.0f;
+	swingBlue.dir = 1;
+	swingBlue.swingPauseMs = 200;
+	BarrageTask swingRed(BulletPatterns::Mill(3.0f, 8, BulletStyle::RICE_RED), 100, 1, 1000);
+	swingRed.omega = 8.0f;
+	swingRed.dir = -1;
+	swingRed.swingPauseMs = 200;
+	p3.tasks.push_back(swingBlue);
+	p3.tasks.push_back(swingRed);
+	phases.push_back(std::move(p3));
 
-    BossPhase p4(600, 45000, Moves::MoveTo(LeftEdge + WIDTH * 0.5f, TopEdge + 180.0f, 80.0f), true, 1000);
-    p4.tasks.push_back(BarrageTask((int)bType::firework, 500, 3.0f, 0.0f, 24,
-        0, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::RICE_BULE));
-    p4.tasks.push_back(BarrageTask((int)bType::pincer_aim, 1500, 4.0f, 0.0f, 2,
-        150, 1, 0, 0, 0.5f, 1, 80, (int)BulletStyle::RED_));
-    sanae.addPhase(p4);
+	// Phase 4：24 向放射 + 两对自机狙。
+	BossPhase p4(600, 45000, Moves::MoveTo(LeftEdge + WIDTH * 0.5f, TopEdge + 180.0f, 80.0f), true, 1000);
+	p4.tasks.push_back(BarrageTask(BulletPatterns::Mill(3.0f, 24, BulletStyle::RICE_BULE), 500));
+	p4.tasks.push_back(BarrageTask(BulletPatterns::Aimed(4.0f, 150, 2, BulletStyle::RED_), 1500));
+	phases.push_back(std::move(p4));
 
-    BossPhase p5(600, 60000, Moves::FlowerPath(
-        { LeftEdge + WIDTH * 0.5f, TopEdge + 165.0f }, 205.0f, 52.0f, 9000, 5), false, 1000);
-    p5.tasks.push_back(BarrageTask((int)bType::star_fall, 5000, 0.5f, 370.0f, 12,
-        1500, 1, 100, 0, 0.02f, 40, 15, (int)BulletStyle::RED_));
-    p5.tasks.push_back(BarrageTask((int)bType::star_fall, 5000, 0.3f, 162.0f, 5,
-        1500, 1, 100, 0, 0.02f, 40, 15, (int)BulletStyle::BLUE_));
-    sanae.addPhase(p5);
+	// Phase 5：一大一小两颗星的叠加。
+	BossPhase p5(600, 60000, Moves::FlowerPath(
+		{ LeftEdge + WIDTH * 0.5f, TopEdge + 165.0f }, 205.0f, 52.0f, 9000, 5), false, 1000);
+	p5.tasks.push_back(BarrageTask(
+		BulletPatterns::Star(370.0f, 100.0f, 0.5f, 0.02f, 1500, 40, 12, BulletStyle::RED_),
+		5000, 40, 15));
+	p5.tasks.push_back(BarrageTask(
+		BulletPatterns::Star(162.0f, 100.0f, 0.3f, 0.02f, 1500, 40, 5, BulletStyle::BLUE_),
+		5000, 40, 15));
+	phases.push_back(std::move(p5));
 
-    BossPhase p6(800, 45000, Moves::EllipsePatrol(
-        { LeftEdge + WIDTH * 0.5f, TopEdge + 160.0f }, 175.0f, 48.0f, 7600, PI, false), true, 1000);
-    p6.tasks.push_back(BarrageTask((int)bType::windmill, 350, 1.5f, 8.0f, 6,
-        0, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::BLUE_BIG));
-    p6.tasks.push_back(BarrageTask((int)bType::windmill_st, 100, 3.0f, 15.0f, 12,
-        0, 1, 0, 0, 0.0f, 1, 0, (int)BulletStyle::GREEN_));
-    sanae.addPhase(p6);
+	// Phase 6：慢速大弹旋转 + 快速小弹旋转。
+	BossPhase p6(800, 45000, Moves::EllipsePatrol(
+		{ LeftEdge + WIDTH * 0.5f, TopEdge + 160.0f }, 175.0f, 48.0f, 7600, PI, false), true, 1000);
+	BarrageTask spinBig(BulletPatterns::Mill(1.5f, 6, BulletStyle::BLUE_BIG), 350);
+	spinBig.omega = 8.0f;
+	p6.tasks.push_back(spinBig);
+	BarrageTask spinGreen(BulletPatterns::Mill(3.0f, 12, BulletStyle::GREEN_), 100);
+	spinGreen.omega = 15.0f;
+	spinGreen.headingBias = 1.2f;
+	spinGreen.headingJitter = 0.55f;
+	p6.tasks.push_back(spinGreen);
+	phases.push_back(std::move(p6));
+
+	// Phase 7：风符「双旋翠岚」，两组独立累计角的曲线花瓣。
+	BossPhase p7(750, 42000,
+		[](Enemy* enemy, int timePassed) {
+			enemy->x = CentralX + 150.0f * sin(timePassed * 0.00135f);
+			enemy->y = TopEdge + 165.0f;
+			enemy->motionState = MotionState::MOVING;
+			enemy->fire = true;
+		}, false, 0);
+	BarrageTask bluePetal(BulletPatterns::Petal(2.45f, 10, 0.0105f, 950, +1, BulletStyle::BLUE_), 2300, 6, 85);
+	bluePetal.omega = 11.0f;
+	bluePetal.currentAngle = -11.0f; // 第一发先加 -11+11，正好从 0 度开始。
+	BarrageTask redPetal(BulletPatterns::Petal(2.45f, 10, 0.0105f, 950, -1, BulletStyle::RED_), 2300, 6, 85);
+	redPetal.omega = 11.0f;
+	redPetal.dir = -1;
+	redPetal.currentAngle = 29.0f;   // 同理，首圈落到 +18 度。
+	p7.tasks.push_back(bluePetal);
+	p7.tasks.push_back(redPetal);
+	// 低频镜像风墙只作为阶段提示；左右内沿始终由弹型保留 42px 安全通道。
+	BarrageTask windWall(BulletPatterns::SineWall(2.25f, 0.058f, 10, 88.0f, +1, 0.32f, BulletStyle::GREEN_), 5200);
+	windWall.startDelay = FramesFromMs(1150);
+	p7.tasks.push_back(windWall);
+	phases.push_back(std::move(p7));
+
+	// Phase 8：奇迹「星环再定向」，每颗只保存一次自机坐标快照。
+	BossPhase p8(800, 45000, Moves::MoveTo(LeftEdge + WIDTH * 0.5f, TopEdge + 150, 12.0f), true, 1001);
+	BarrageTask brakeRing(BulletPatterns::BrakeRing(3.1f, 30, 950, 0.075f, BulletStyle::BLUE_), 3400, 3, 170);
+	brakeRing.omega = 7.5f;
+	brakeRing.requireHolding = true;
+	p8.tasks.push_back(brakeRing);
+	phases.push_back(std::move(p8));
+
+	// Phase 9：秘术「万华天穹」。红环 700ms、花瓣 1100ms 后启动，和蓝环错开。
+	BossPhase p9(1000, 55000, Moves::FlowerPath(
+		{ LeftEdge + WIDTH * 0.5f, TopEdge + 165.0f }, 185.0f, 45.0f, 7600, 4, PI * 0.5f), true, 1002);
+	BarrageTask blueOrbit(BulletPatterns::OrbitRelease(3.15f, 0.045f, 32, 900, +1, 0.20f, BulletStyle::BLUE_), 3000, 2, 150);
+	BarrageTask redOrbit(BulletPatterns::OrbitRelease(2.85f, 0.040f, 24, 1100, -1, 0.16f, BulletStyle::RED_), 3400, 2, 180);
+	redOrbit.startDelay = FramesFromMs(700);
+	BarrageTask finishingPetal(BulletPatterns::Petal(2.15f, 8, 0.0080f, 800, +1, BulletStyle::GREEN_), 4700, 3, 110);
+	finishingPetal.omega = 9.0f;
+	finishingPetal.currentAngle = -9.0f;
+	finishingPetal.startDelay = FramesFromMs(1100);
+	p9.tasks.push_back(blueOrbit);
+	p9.tasks.push_back(redOrbit);
+	p9.tasks.push_back(finishingPetal);
+	phases.push_back(std::move(p9));
 }
 
-void Game::AddSanaeAdvancedPhases(Boss& sanae) {
-    // Phase 7：风符「双旋翠岚」，两组独立 task.currentAngle 的曲线花瓣。
-    BossPhase p7(750, 42000,
-        [](Enemy* enemy, int timePassed) {
-            enemy->x = CentralX + 150.0f * sin(timePassed * 0.00135f);
-            enemy->y = TopEdge + 165.0f;
-            enemy->motionState = MotionState::MOVING;
-            enemy->fire = true;
-        }, false, 0);
-    BarrageTask bluePetal((int)bType::curved_petal, 2300, 2.45f, 11.0f, 10,
-        950, 1, 0, 0, 0.0105f, 6, 85, (int)BulletStyle::BLUE_);
-    bluePetal.currentAngle = -11.0f; // 第一次发射从 0 度开始。
-    BarrageTask redPetal((int)bType::curved_petal, 2300, 2.45f, 11.0f, 10,
-        950, -1, 0, 0, 0.0105f, 6, 85, (int)BulletStyle::RED_);
-    redPetal.currentAngle = 29.0f;   // 更新 -11 度后首圈为 +18 度偏移。
-    p7.tasks.push_back(bluePetal);
-    p7.tasks.push_back(redPetal);
-    // 低频镜像风墙只作为阶段提示；左右内沿始终由 Barrage 保留 42px 安全通道。
-    BarrageTask windWall((int)bType::mirror_sine_wall, 5200, 2.25f, 0.058f, 10,
-        88, 1, 0, 0, 0.32f, 1, 0, (int)BulletStyle::GREEN_);
-    windWall.startDelay = 1150;
-    p7.tasks.push_back(windWall);
-    sanae.addPhase(p7);
-
-    // Phase 8：奇迹「星环再定向」，每颗只保存一次自机坐标快照。
-    BossPhase p8(800, 45000, Moves::MoveTo(LeftEdge + WIDTH * 0.5f, TopEdge + 150, 12.0f), true, 1001);
-    BarrageTask brakeRing((int)bType::brake_aim_ring, 3400, 3.1f, 7.5f, 30,
-        950, 1, 0, 0, 0.075f, 3, 170, (int)BulletStyle::BLUE_);
-    brakeRing.requireHolding = true;
-    p8.tasks.push_back(brakeRing);
-    sanae.addPhase(p8);
-
-    // Phase 9：秘术「万华天穹」。红环 700ms、花瓣 1100ms 后启动，和蓝环错开。
-    BossPhase p9(1000, 55000, Moves::FlowerPath(
-        { LeftEdge + WIDTH * 0.5f, TopEdge + 165.0f }, 185.0f, 45.0f, 7600, 4, PI * 0.5f), true, 1002);
-    BarrageTask blueOrbit((int)bType::orbit_release, 3000, 3.15f, 0.045f, 32,
-        900, 1, 0, 0, 0.20f, 2, 150, (int)BulletStyle::BLUE_);
-    BarrageTask redOrbit((int)bType::orbit_release, 3400, 2.85f, 0.040f, 24,
-        1100, -1, 0, 0, 0.16f, 2, 180, (int)BulletStyle::RED_);
-    redOrbit.startDelay = 700;
-    BarrageTask finishingPetal((int)bType::curved_petal, 4700, 2.15f, 9.0f, 8,
-        800, 1, 0, 0, 0.0080f, 3, 110, (int)BulletStyle::GREEN_);
-    finishingPetal.currentAngle = -9.0f;
-    finishingPetal.startDelay = 1100;
-    p9.tasks.push_back(blueOrbit);
-    p9.tasks.push_back(redOrbit);
-    p9.tasks.push_back(finishingPetal);
-    sanae.addPhase(p9);
-}
 void Game::HeroControl() {
-	Hero.draw();
-	Hero.move();
+	Hero.draw(static_cast<std::int64_t>(worldFrame));
+	Hero.move(static_cast<std::int64_t>(worldFrame));
 
 	static bool xPressed = false;
 	if (GetAsyncKeyState('X') & 0x8000) {
@@ -561,184 +586,112 @@ void Game::Bullets() {
 	B.createBullet(&Hero, bulletLevel, E.getList());
 }
 
-void Game::InitBarrageHandlers() {
-	// 表驱动法核心：将 bType 枚举值映射到对应的 Lambda 闭包
-	// 新增弹幕类型时，只需在此处追加一条记录，Barrages() 主循环无需任何改动（符合开闭原则）
-	const auto advanceWindmillAngle = [](BarrageTask& task) {
-		// 保留旧版每波 +1.2° 的错位，同时加入小范围抖动，打破多悬臂的规则空隙。
-		// 状态存放在 task 内，因此两个 Boss、颜色或阶段互不影响，也不依赖全局 rand()。
-		task.jitterState = task.jitterState * 1664525u + 1013904223u;
-		const float unit = (float)((task.jitterState >> 8) & 0xFFFFu) / 65535.0f;
-		const float jitterDegrees = (unit * 2.0f - 1.0f) * 0.55f;
-		task.currentAngle += (task.omega + 1.2f + jitterDegrees) * task.dir;
-	};
-
-	barrageHandlers[bType::down_st] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		Barr.Normal(en, task.speed, style);
-	};
-
-	// windmill_st 通过 task 引用直接修改 currentAngle，保证状态在连发间正确累积
-	barrageHandlers[bType::windmill_st] = [this, advanceWindmillAngle](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		advanceWindmillAngle(task);
-		Barr.straightMill(en, task.speed, task.currentAngle, task.num, x, y, 1, style);
-	};
-
-	barrageHandlers[bType::firework] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		Barr.fireWork(en, currentSpeed, task.num, x, y, style);
-	};
-
-	barrageHandlers[bType::circle_mill] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		Barr.circleMill(en, task.speed, task.r, task.num, x, y, style);
-	};
-
-	barrageHandlers[bType::windmill] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		task.currentAngle += task.omega * task.dir;
-		Barr.straightMill2(en, task.speed, task.currentAngle, task.num, x, y, 1, style);
-	};
-
-	// pincer_aim 通过捕获 this 访问 Hero 的实时坐标
-	barrageHandlers[bType::pincer_aim] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		Barr.pincerAim(en, Hero.x, Hero.y, currentSpeed, task.r, task.num, x, y, style);
-	};
-
-	barrageHandlers[bType::random_rain] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		Barr.randomRain(currentSpeed, style);
-	};
-
-	// star_fall 需要 now 计算释放时间，cx/cy 作为爆炸中心点
-	barrageHandlers[bType::star_fall] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		DWORD releaseTime = task.lastTime + task.r;
-		if (releaseTime < now) releaseTime = now;
-		Barr.fiveStar(en, task.currentBurst, task.burstCount, task.omega,
-			(float)task.x0, task.speed, task.acc, releaseTime, task.num, cx, cy, style);
-	};
-
-	// 曲线花瓣的基础角由各自任务保存，蓝/红两组以及不同 Boss 不会共享旋转状态。
-	barrageHandlers[bType::curved_petal] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		task.currentAngle += task.omega * task.dir;
-		Barr.curvedPetal(en, task.speed, task.currentAngle, task.num, (DWORD)task.r, task.dir, task.acc, x, y, style);
-	};
-
-	barrageHandlers[bType::brake_aim_ring] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		task.currentAngle += task.omega * task.dir;
-		// 仅在发射这一刻读取 Hero，子弹内部保存快照后不再追踪。
-		Barr.brakeAimRing(en, Hero.x, Hero.y, task.speed, task.currentAngle, task.num,
-			(DWORD)task.r, task.acc, x, y, style);
-	};
-
-	barrageHandlers[bType::mirror_sine_wall] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		Barr.mirrorSineWall(en, task.speed, task.omega, task.num, (float)task.r, task.dir, task.acc, x, y, style);
-	};
-
-	barrageHandlers[bType::orbit_release] = [this](BarrageTask& task, Enemy& en, int x, int y, int cx, int cy, BulletStyle style, float currentSpeed, DWORD now) {
-		// cx/cy 为此波生成时的 Boss 中心快照，后续 Boss 移动不会拖动环绕弹。
-		Barr.orbitRelease(en, task.speed, task.omega, task.num, (DWORD)task.r, task.dir, task.acc, cx, cy, style);
-	};
-}
-
+// 每帧调度所有敌人的弹幕任务。
+//
+// 一个任务 = 一份弹型 + 一套节拍。这里只负责节拍：判断这一帧该不该开火、
+// 从哪个点开火、开火前累计角度要不要推进。打出什么形状完全由 ShotPattern
+// 决定，所以新增一种弹幕只要往 BulletPatterns 里加一个工厂，本函数不必改动。
 void Game::Barrages() {
-	DWORD now = GetTickCount();
+	const std::int64_t now = static_cast<std::int64_t>(worldFrame);
 
-	for (auto* en : E.getList()) {
-		if (en == nullptr) continue;
-		if (!en->isAlive()) continue;
-		if (!en->isFire()) continue;
+	for (Enemy* en : E.getList()) {
+		if (en == nullptr || !en->isAlive() || !en->isFire()) continue;
 
-		int centerX = (int)en->x;
-		int centerY = (int)en->y;
-
-		// 执行任务
-		for (auto& task : en->GetTasks()) {
+		for (BarrageTask& task : en->GetTasks()) {
+			if (!task.pattern) continue;
 			if (task.requireHolding && en->motionState != MotionState::HOLDING) continue;
 			if (task.requiredMotionSegment >= 0 && en->motionSegment != task.requiredMotionSegment) continue;
 
-			BulletStyle style = static_cast<BulletStyle>(task.style);
+			bool fireNow = false;
+			bool advanceBurst = true;
 
-			if (task.type == (int)bType::windmill_switching) {
-				if (task.lastBurstTime == 0) {
+			// 摆头型任务把「扫射 / 停顿」做成两态：扫射态（currentBurst == 0）按
+			// interval 连续开火，持续 burstInterval 后转入停顿；停顿持续
+			// swingPauseMs 后回到扫射并翻转方向。这样同一组任务会来回扫，
+			// 而不是单方向转圈。两态切换由这里独占，所以不参与下面的通用连发推进。
+			if (task.swingPauseMs > 0) {
+				advanceBurst = false;
+				if (task.lastBurstTime < 0) {
 					task.lastBurstTime = now;
 					task.lastTime = now - task.interval;
 				}
 				if (task.currentBurst == 0) {
-					// 这里的 interval 决定了发射密度
-					if (now - task.lastTime >= (DWORD)task.interval) {
-						task.lastTime = now; 
-						task.currentAngle += task.omega * task.dir;
-						Barr.directionalMill(*en, task.speed, task.currentAngle, task.num, centerX, centerY, task.dir, style);
+					if (now - task.lastTime >= task.interval) {
+						task.lastTime = now;
+						fireNow = true;
 					}
-
-					if (now - task.lastBurstTime >= (DWORD)task.burstInterval) {
-						task.currentBurst = 1;  
+					if (now - task.lastBurstTime >= task.burstInterval) {
+						task.currentBurst = 1;
 						task.lastBurstTime = now;
 					}
 				}
-				else if (task.currentBurst == 1) {
-					if ((DWORD)(now - task.lastBurstTime) >= (DWORD)task.r) {
-						task.currentBurst = 0;    
-						task.lastBurstTime = now;
-						task.dir *= -1;          
+				else if (now - task.lastBurstTime >= FramesFromMs(task.swingPauseMs)) {
+					task.currentBurst = 0;
+					task.lastBurstTime = now;
+					task.dir = -task.dir;
+				}
+			}
+			else {
+				if (task.currentBurst == 0) {
+					if (now - task.lastTime >= task.interval) {
+						task.lastTime = now;
+						fireNow = true;
 					}
 				}
-				continue;
-			}
-
-			bool shouldFire = false;
-
-			if (task.currentBurst == 0) {
-				if (now - task.lastTime >= (DWORD)task.interval) {
-					shouldFire = true;
-					task.lastTime = now;
-				}
-			}
-			// 连发
-			else if (task.currentBurst > 0 && task.currentBurst < task.burstCount) {
-				if (now - task.lastBurstTime >= (DWORD)task.burstInterval) {
-					shouldFire = true;
+				// 连发：第一发之外的部分按 burstInterval 依次放出。
+				else if (task.currentBurst < task.burstCount) {
+					if (now - task.lastBurstTime >= task.burstInterval) fireNow = true;
 				}
 			}
 
-			if (!shouldFire) continue;
+			if (!fireNow) continue;
 
-			const bType taskType = (bType)task.type;
-			const bool motionUsesAcc = taskType == bType::curved_petal ||
-				taskType == bType::brake_aim_ring || taskType == bType::mirror_sine_wall ||
-				taskType == bType::orbit_release;
-			float currentSpeed = motionUsesAcc ? task.speed : task.speed - (task.currentBurst * task.acc);
-			if (currentSpeed < 0.5f) currentSpeed = 0.5f;
+			// 发射点：以敌人中心为基准，必要时叠加任务自己的偏移。
+			EmitContext ctx;
+			ctx.centerX = en->x;
+			ctx.centerY = en->y;
+			ctx.x = en->x;
+			ctx.y = en->y;
+			if (task.anchorMode == EmitterAnchor::ENEMY_OFFSET) {
+				ctx.x += static_cast<float>(task.offsetX);
+				ctx.y += static_cast<float>(task.offsetY);
+			}
+			// 自机坐标只在开火这一刻取一次；弹型把它当快照存进子弹，之后不再追踪。
+			ctx.aimX = Hero.x;
+			ctx.aimY = Hero.y;
+			ctx.burst = task.currentBurst;
 
-			int x = centerX;
-			int y = centerY;
-			switch (task.anchorMode) {
-			case EmitterAnchor::ENEMY_OFFSET:
-				x += task.offsetX;
-				y += task.offsetY;
-				break;
-			case EmitterAnchor::SCREEN_ABSOLUTE:
-				x = task.x0;
-				y = task.y0;
-				break;
-			case EmitterAnchor::ENEMY_CENTER:
-			default:
-				break;
+			// 先推进累计角度再发射：关卡数据里给出的初值因此就是「第一发的朝向」。
+			// headingBias 用于制造固定错位，headingJitter 用于打散多悬臂的规则空隙。
+			if (task.omega != 0.0f || task.headingBias != 0.0f) {
+				float step = task.omega + task.headingBias;
+				if (task.headingJitter > 0.0f) {
+					task.jitterState = task.jitterState * 1664525u + 1013904223u;
+					const float unit = (float)((task.jitterState >> 8) & 0xFFFFu) / 65535.0f;
+					step += (unit * 2.0f - 1.0f) * task.headingJitter;
+				}
+				task.currentAngle += step * task.dir;
+			}
+			ctx.heading = task.currentAngle;
+
+			// 需要成组锁定的弹型（环形、星形）每轮连发分配一个新组号，组内所有
+			// 子弹共用，直到整组离场才解锁。弹型自己声明要不要锁，关卡数据不用管。
+			int group = -1;
+			if (task.pattern->LocksGroup()) {
+				if (task.groupId < 0 || task.currentBurst == 0) task.groupId = Barrage::AllocGroup();
+				group = task.groupId;
 			}
 
-			// 表驱动分发：O(1) 查表，找到对应 handler 并执行
-			auto handlerIt = barrageHandlers.find((bType)task.type);
-			if (handlerIt != barrageHandlers.end()) {
-				const int originalDir = task.dir;
-				if (task.invertDirectionBySegment && (en->motionSegment & 1) != 0) task.dir = -task.dir;
-				handlerIt->second(task, *en, x, y, centerX, centerY, style, currentSpeed, now);
-				task.dir = originalDir;
-			}
+			Barr.SpawnPattern(*task.pattern, ctx, group);
 
-			task.currentBurst++;
-			task.lastBurstTime = now;
-			if (task.currentBurst >= task.burstCount) {
-				task.currentBurst = 0;
+			if (advanceBurst) {
+				++task.currentBurst;
+				task.lastBurstTime = now;
+				if (task.currentBurst >= task.burstCount) task.currentBurst = 0;
 			}
 		}
 	}
-	Barr.update();
+	Barr.update(now);
 }
 
 void Game::Enemies(std::uint64_t frame) {
@@ -948,7 +901,7 @@ void Game::CheckCollision() {
 
 		// 符卡弹幕 vs 敌方弹幕
 		for (auto& eb : Barr.barrList) { 
-			if (!eb->alive) continue;
+			if (!eb->alive || eb->isCancelImmune()) continue;
 			float sbx = eb->x - Hero.x;
 			float sby = eb->y - Hero.y;
 			float dist = sbx * sbx + sby * sby;
@@ -988,11 +941,11 @@ void Game::CheckCollision() {
 }
 
 void Game::updateBoss() {
-	Boss* boss = nullptr;
+	Enemy* boss = nullptr;
 	for (auto* e : E.getList()) {
-		if (e == nullptr) continue;
+		if (e == nullptr || !e->isAlive()) continue;
 		if (e->type == eType::boss) {
-			boss = static_cast<Boss*>(e);
+			boss = e;
 			break;
 		}
 	}
@@ -1067,7 +1020,7 @@ void Game::CastSpellCard() {
 	// 开启无敌
 	Hero.invincible = true;
 	// 设置一个足够长的保底时间，实际结束时间由弹幕飞出屏幕决定
-	Hero.invincibleEnd = GetTickCount() + 10000;
+	Hero.invincibleEnd = static_cast<std::int64_t>(worldFrame) + FramesFromMs(10000);
 }
 
 void Game::UpdateSpellCard() {
@@ -1455,7 +1408,7 @@ void Game::HandleAIDemo() {
 	HandleRound();
 
 	// 1手动接管无敌时间的解除(因为 AI 模式没有调用 Hero.move())
-		if (Hero.invincible && GetTickCount() > Hero.invincibleEnd) {
+		if (Hero.invincible && static_cast<std::int64_t>(worldFrame) > Hero.invincibleEnd) {
 			Hero.invincible = false;
 		}
 
@@ -1470,14 +1423,14 @@ void Game::HandleAIDemo() {
 	}
 
 	// 绘制自机
-	Hero.draw();
+	Hero.draw(static_cast<std::int64_t>(worldFrame));
 
 	// 自机子弹逻辑
 	Bullets();
 
 	// 更新特效
-	Effects.update();
-	Effects.draw();
+	Effects.update(static_cast<std::int64_t>(worldFrame));
+	Effects.draw(static_cast<std::int64_t>(worldFrame));
 
 	// 每隔一定帧数发送游戏状态到 Python
 	static int frameCounter = 0;

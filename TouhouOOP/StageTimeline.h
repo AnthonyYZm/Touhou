@@ -8,18 +8,16 @@
 #include <vector>
 
 enum class StageEventType {
-	SpawnGroup,             // 在指定时间启动一个刷怪组
+	SpawnWave,              // 在指定时间安排一组独立敌人生成指令
 	RetreatNonBossEnemies,  // 让现有非 Boss 敌人开始离场
-	WaitForEnemiesClear,    // 等待敌人和待生成敌人组清空
-	Callback                // 执行自定义关卡动作，例如生成 Boss
+	WaitForEnemiesClear     // 等待敌人和待生成指令清空
 };
 
 struct StageEvent {
 	std::uint64_t frame = 0;          // 事件触发的关卡逻辑帧
 	int order = 0;                    // 同一帧内的优先顺序，数值较小的先执行
-	StageEventType type = StageEventType::Callback; // 事件类型
-	SpawnGroupDef spawnGroup;         // SpawnGroup 事件的刷怪配置
-	std::function<void()> callback;   // Callback 事件要执行的动作
+	StageEventType type = StageEventType::SpawnWave; // 事件类型
+	SpawnWaveDef spawnWave;           // 各敌人拥有独立配置的生成波
 };
 
 class StageTimeline {
@@ -53,7 +51,7 @@ public:
 
     void Tick(
         const std::function<bool()>& enemiesClear, // 查询敌人是否清空
-        const std::function<void(const StageEvent&)>& dispatch) { // 派发普通事件
+        const std::function<void(const StageEvent&)>& dispatch) { // 派发非等待事件
         while (nextEvent < events.size()
             && events[nextEvent].frame <= frame) {
             const StageEvent& event = events[nextEvent];
@@ -63,7 +61,7 @@ public:
                 // 下一游戏帧会再次检查。
                 if (!enemiesClear()) return;
             } else {
-                // 生成敌人、令敌人离场、执行回调都由 Game 派发。
+                // 生成敌人和令敌人离场都由 Game 派发。
                 dispatch(event);
             }
 

@@ -1,6 +1,7 @@
 #pragma once
 #pragma execution_character_set("utf-8")
-#include "Role.h" 
+#include "Role.h"
+#include "FrameClock.h" 
 
 enum class EffectType {
 	EXPLOSION,      // 敌人爆炸 
@@ -15,8 +16,8 @@ struct EffectInstance {
 	float x, y;
 	int currentFrame;
 	int totalFrames;
-	DWORD startTime;     
-	DWORD lastFrameTime; 
+	std::int64_t startFrame;
+	std::int64_t lastFrame;
 	int frameInterval;    
 	IMAGE* imgPtr;        
 	int srcX, srcY, srcW, srcH;
@@ -42,13 +43,13 @@ private:
 	int activeCreateEffects;
 	int activeClearEffects;
 
-	void drawSpellRibbons(long elapsed);
+	void drawSpellRibbons(std::int64_t elapsedFrames);
 
 public:
 	EffectManager();
 	void init();
 	void spawn(EffectType type, float x, float y, bool isPlayer = true);
 	void clearSpellName();
-	void update();
-	void draw();
+	void update(std::int64_t frame);
+	void draw(std::int64_t frame);
 };

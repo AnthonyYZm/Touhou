@@ -30,17 +30,6 @@ enum class GameState {
 	RL_TRAINING
 };
 
-// 弹幕处理函数的统一签名
-// 参数：(任务引用, 敌人引用, x, y, centerX, centerY, 子弹样式, 当前速度, 当前时间戳)
-using BarrageHandler = std::function<void(BarrageTask&, Enemy&, int, int, int, int, BulletStyle, float, DWORD)>;
-
-// 为 enum class bType 提供哈希支持，使其可作为 unordered_map 的键
-struct bTypeHash {
-	std::size_t operator()(bType t) const noexcept {
-		return std::hash<int>()(static_cast<int>(t));
-	}
-};
-
 class Game {
 
 	static int bulletLevel; // 自机火力等级，供静态弹幕逻辑共用
@@ -72,7 +61,6 @@ class Game {
 	AIController* aiController;
 	RLTrainingServer* rlTrainingServer;
 	HANDLE aiProcessHandle = NULL;
-	std::unordered_map<bType, BarrageHandler, bTypeHash> barrageHandlers; // 弹幕分发表
 
 	// 离屏缓冲区（固定游戏分辨率，用于缩放输出）
 	HDC     offDC   = nullptr;
@@ -83,11 +71,10 @@ class Game {
 	void mapWindowToGame(int winX, int winY, int& gameX, int& gameY);
 	// 每帧将离屏缓冲等比缩放输出到窗口
 	void presentScaled();
-	// Sanae 的普通关与 AI 演示共用同一套 Boss 阶段定义。
-	Boss* CreateSanaeBoss(bool aiMode);
-	void AddSanaeBasePhases(Boss& boss);
-	void AddSanaeAdvancedPhases(Boss& boss);
-	void AddSanaeBossEvent(std::vector<StageEvent>& events, bool aiMode, std::uint64_t frame);
+	// Sanae 使用普通 Enemy 实例；阶段配置是该实例独占的控制器数据。
+	EnemySpawnDef MakeSanaeBossSpawn();
+	void AddSanaePhases(std::vector<BossPhase>& phases);
+	void AddSanaeBossEvent(std::vector<StageEvent>& events, std::uint64_t frame);
 	void InitStageDemo(std::vector<StageEvent>& events);
 
 public:
@@ -109,7 +96,6 @@ public:
 	void UpdateItems();
 	void CheckCollision();
 	void Barrages();
-	void InitBarrageHandlers(); // 初始化弹幕分发表
 	void Enemies(std::uint64_t frame);
 	void CastSpellCard();
 	void UpdateSpellCard();

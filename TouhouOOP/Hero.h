@@ -1,6 +1,7 @@
 #pragma once
 #include "Role.h"
 #include "Audio.h"
+#include "FrameClock.h"
 
 class Hero : public Role {
 
@@ -10,7 +11,7 @@ class Hero : public Role {
 	static const int heroHeight;
 	int frame;
 	float Speed;
-	DWORD th1, th2; 
+	std::int64_t th1, th2;
 
 	int lives;
 	int power;
@@ -23,14 +24,16 @@ public:
 
 	int JudgeR;
 	bool invincible;
-	DWORD invincibleEnd;
+	std::int64_t invincibleEnd;
 
 	Hero(float _x = Right / 2 - heroWidth / 2, float _y = HEIGHT / 4 * 3 + TopEdge);
-	
+
 	IMAGE hero;
 
 	void draw() override;
+	void draw(std::int64_t frame);
 	void move() override;
+	void move(std::int64_t frame);
 	void control(float speed);
 	void JudgePoint();	
 

@@ -14,8 +14,8 @@ Hero::Hero(float _x, float _y) : Role(_x, _y, 1) {
 	JudgeR = 6; //Judge point 
 	Speed = 6.0f; 
 	//Hero frame rate
-	th1 = GetTickCount(); th2 = 0;
-	lives = 100;      
+	th1 = 0; th2 = 0;
+	lives = 100;
 	power = 0;
 	score = 0;
 	invincible = false;
@@ -25,11 +25,15 @@ Hero::Hero(float _x, float _y) : Role(_x, _y, 1) {
 }
 
 void Hero::draw() {
+	draw(th2); // 兼容旧调用点；无帧参数时沿用上一次记录的帧号，不推进动画。
+}
+
+void Hero::draw(std::int64_t frameNow) {
 	if (invincible) {
-		if ((GetTickCount() / 50) % 2 == 0) return; 
+		if ((frameNow / IntervalFramesFromMs(50)) % 2 == 0) return;
 	}
 
-	th2 = GetTickCount();
+	th2 = frameNow;
 	int sx = row * heroWidth;
 	int sy = 0;
 	if (GetAsyncKeyState(VK_LEFT)) { sy = 49; }
@@ -37,7 +41,7 @@ void Hero::draw() {
 	int drawX = (int)(x - VISUAL_W / 2);
 	int drawY = (int)(y - VISUAL_H / 2);
 	putimagePNG(drawX, drawY, heroWidth, heroHeight, &hero, sx, sy, VISUAL_W, VISUAL_H);
-	if (th2 - th1 > 80) {
+	if (th2 - th1 > IntervalFramesFromMs(80)) {
 		row = (row + 1) % frame;
 	th1 = th2;
 	}
@@ -75,7 +79,11 @@ void Hero::control(float speed) {
 }
 // 移动，边界检测
 void Hero::move() {
-	if (invincible && GetTickCount() > invincibleEnd) {
+	move(th2); // 兼容旧调用点；无帧参数时沿用上一次记录的帧号
+}
+
+void Hero::move(std::int64_t frameNow) {
+	if (invincible && frameNow > invincibleEnd) {
 		invincible = false;
 	}
 	control(Speed);
@@ -94,7 +102,7 @@ void Hero::hit() {
 	x = (LeftEdge + WIDTH) / 2.0f;
 	y = TopEdge + HEIGHT - 100.0f;
 	invincible = true;
-	invincibleEnd = GetTickCount() + 3000;
+	invincibleEnd = th2 + FramesFromMs(3000);
 
 	// 如果残机耗尽，标记为死亡
 	if (lives < 0) {

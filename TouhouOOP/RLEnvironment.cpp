@@ -54,7 +54,7 @@ bool RLEnvironment::CheckHeroHit(const Barrage& bullet) const {
 	return dx * dx + dy * dy <= hitRadius * hitRadius;
 }
 
-void RLEnvironment::UpdateTrainingBullets() {
+void RLEnvironment::UpdateTrainingBullets(int frame) {
 	for (auto it = barrListRef->begin(); it != barrListRef->end(); ) {
 		Barrage* bullet = *it;
 		if (!bullet) {
@@ -62,7 +62,7 @@ void RLEnvironment::UpdateTrainingBullets() {
 			continue;
 		}
 
-		bullet->move();
+		bullet->move(frame);
 
 		// 这里使用游戏实际边界外的一圈缓冲，避免弹幕刚贴边就被提前删除。
 		const bool outOfBounds =
@@ -160,7 +160,7 @@ void RLEnvironment::Step(int action) {
 		}
 	}
 
-	UpdateTrainingBullets();
+	UpdateTrainingBullets(framesSurvived);
 }
 
 RLState RLEnvironment::GetObservation() {

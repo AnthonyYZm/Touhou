@@ -1,5 +1,8 @@
 #pragma execution_character_set("utf-8")
 #include "Enemy.h"
+#include "Boss.h"
+
+#include <utility>
 
 int const Enemy::normalWidth = 32;
 int const Enemy::normalHeight = 27;
@@ -44,15 +47,13 @@ Enemy::Enemy(float _x, float _y, int _hp) : Role(_x, _y, _hp) {
     vx = 0.0f; vy = 0.0f;
     sx = 0; sy = 0;
     maxHp = _hp;
-    phase = 0;
-    currentPhaseIdx = 0;
 	fire = true;
 	type = eType::normal;
     texWidth = 48;
     texHeight = 27;
     width = texWidth;
     height = texHeight;
-	birthTime = GetTickCount();
+	birthFrame = -1;
 	mover = nullptr;	
 	actionState = 0;
 	moveCount = 0;
@@ -66,6 +67,31 @@ Enemy::Enemy(float _x, float _y, int _hp) : Role(_x, _y, _hp) {
         getimage(&imgSpellCircle, 128, 80, 128, 128);
         SetWorkingImage(NULL);
     }
+}
+
+Enemy::~Enemy() = default;
+
+void Enemy::configureBossPhases(std::vector<BossPhase> phases,
+	std::function<void(float, float, int)> onPhaseEvent) {
+	type = eType::boss;
+	frame = 5;
+	bossController = std::make_unique<BossController>(std::move(phases), std::move(onPhaseEvent));
+}
+
+bool Enemy::isSpellCardState() const {
+	return bossController && bossController->isSpellCardState();
+}
+
+int Enemy::getSpellID() const {
+	return bossController ? bossController->getSpellID() : -1;
+}
+
+int Enemy::getPhaseMaxHp() const {
+	return bossController ? bossController->getPhaseMaxHp() : maxHp;
+}
+
+int Enemy::getPhaseTimeLeft() const {
+	return bossController ? bossController->getPhaseTimeLeft() : 0;
 }
 
 void Enemy::draw() {
@@ -106,8 +132,8 @@ void Enemy::draw() {
         RestoreDC(hDC, savedDC);
     }
    
-    te2 = GetTickCount();
-    IMAGE* currentImg = &img; 
+    te2 = te1 + 1; // 占位，真正的帧号在 move(frame) 里刷新
+    IMAGE* currentImg = &img;
 
     // 确定图源和剪裁坐标 (sx, sy)
     if (type == eType::boss) {
@@ -127,7 +153,7 @@ void Enemy::draw() {
     int drawY = (int)(y - height / 2.0f);
     putimagePNG(drawX, drawY, texWidth, texHeight, currentImg, sx, sy, width, height);
 
-    if (te2 - te1 > 80) {
+    if (te2 - te1 > IntervalFramesFromMs(80)) {
         int maxF = (frame == 0) ? 4 : frame; 
         row = (row + 1) % maxF;
         te1 = te2;
@@ -135,13 +161,24 @@ void Enemy::draw() {
 }
 
 void Enemy::move() {
+	move(0);
+}
+
+void Enemy::move(std::int64_t frame) {
 	if (!alive) return;
-	int t = GetTickCount() - birthTime;
+	if (birthFrame < 0) birthFrame = frame;
+	te2 = frame; // 供 draw() 的精灵帧计时使用
+	if (bossController) {
+		bossController->update(*this, frame);
+		return;
+	}
+	// 移动策略仍以毫秒为参数（见 Movement.h），这里只在边界换算回去。
+	const int ageMs = MsFromFrames(frame - birthFrame);
 	if (mover) {
-		mover(this, t);
+		mover(this, ageMs);
 	}
 	else {
-		y += 2.0f; 
+		y += 2.0f;
 	}
 }
 

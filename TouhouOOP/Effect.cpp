@@ -35,16 +35,16 @@ void EffectManager::spawn(EffectType type, float x, float y, bool isPlayer) {
 	eff.type = type;
 	eff.x = x; eff.y = y;
 	eff.currentFrame = 0;
-	eff.startTime = GetTickCount();
-	eff.lastFrameTime = eff.startTime;
+	eff.startFrame = -1; // 哨兵值：首次 update() 时再锚定为真实帧号
+	eff.lastFrame = -1;
 	eff.active = true;
 	eff.isPlayer = isPlayer;
 
 	switch (type) {
 	case EffectType::EXPLOSION:
 		eff.imgPtr = &imgDeadCircle;
-		eff.totalFrames = 15; // 动画持续帧数 (约300ms)
-		eff.frameInterval = 0; 
+		eff.totalFrames = FramesFromMs(300); // 动画持续帧数 (约300ms)
+		eff.frameInterval = 0;
 		// (x=0,y=64,width=64,height=64)
 		eff.srcX = 64; eff.srcY = 0; eff.srcW = 64; eff.srcH = 64;
 		break;
@@ -52,7 +52,7 @@ void EffectManager::spawn(EffectType type, float x, float y, bool isPlayer) {
 	case EffectType::CLEAR_SMALL:
 		eff.imgPtr = &imgClear;
 		eff.totalFrames = 3;
-		eff.frameInterval = 50; // 每帧 50ms
+		eff.frameInterval = IntervalFramesFromMs(50); // 每帧 50ms
 		// (65,224), (97,224), (158,224)
 		eff.srcW = 30; eff.srcH = 30;
 		eff.frameOffsets = { {65, 224}, {97, 224}, {158, 224} };
@@ -61,7 +61,7 @@ void EffectManager::spawn(EffectType type, float x, float y, bool isPlayer) {
 
 	case EffectType::SPELL_CUTIN:
 		eff.imgPtr = isPlayer ? &imgReimuSpell : &imgSanaeSpell;
-		eff.totalFrames = 1500; // 持续 1000ms
+		eff.totalFrames = FramesFromMs(1500); // 持续 1500ms
 		eff.frameInterval = 0;
 		eff.srcX = 0; eff.srcY = 0;
 		eff.srcW = eff.imgPtr->getwidth();
@@ -80,8 +80,8 @@ void EffectManager::spawn(EffectType type, float x, float y, bool isPlayer) {
 		break;
 	case EffectType::CREATE_BARRAGE:
 		eff.imgPtr = &imgBarrage;
-		eff.totalFrames = 5; 
-		eff.frameInterval = 30; 
+		eff.totalFrames = 5;
+		eff.frameInterval = IntervalFramesFromMs(30);
 		eff.srcX = 0; eff.srcY = 0; eff.srcW = 32; eff.srcH = 32;
 		break;
 	}
@@ -90,8 +90,7 @@ void EffectManager::spawn(EffectType type, float x, float y, bool isPlayer) {
 	if (type == EffectType::CLEAR_SMALL) ++activeClearEffects;
 }
 
-void EffectManager::update() {
-	DWORD now = GetTickCount();
+void EffectManager::update(std::int64_t frame) {
 	for (auto it = effects.begin(); it != effects.end(); ) {
 		if (!it->active) {
 			if (it->type == EffectType::CREATE_BARRAGE) --activeCreateEffects;
@@ -99,30 +98,35 @@ void EffectManager::update() {
 			it = effects.erase(it); continue;
 		}
 
-		long elapsed = now - it->startTime;
+		// 首次看到该特效时锚定起始帧（与 bornFrame 哨兵模式一致）。
+		if (it->startFrame < 0) {
+			it->startFrame = frame;
+			it->lastFrame = frame;
+		}
+		std::int64_t elapsed = frame - it->startFrame;
 
 		switch (it->type) {
 		case EffectType::EXPLOSION:
-			if (elapsed > 300) it->active = false;
+			if (elapsed > it->totalFrames) it->active = false;
 			break;
 
 		case EffectType::CLEAR_SMALL:
-			if (now - it->lastFrameTime >= (DWORD)it->frameInterval) {
+			if (frame - it->lastFrame >= it->frameInterval) {
 				it->currentFrame++;
-				it->lastFrameTime = now;
+				it->lastFrame = frame;
 				if (it->currentFrame >= (int)it->totalFrames) it->active = false;
 			}
 			break;
 
 		case EffectType::SPELL_CUTIN:
 		{
-			if (elapsed > 1500) it->active = false; 
-			float gw = WIDTH; 
+			if (elapsed > it->totalFrames) it->active = false;
+			float gw = WIDTH;
 			float startX = (float)(LeftEdge - it->srcW);
-			float endX = (float)(LeftEdge + gw);      
-			float centerX = LeftEdge + gw / 2 - it->srcW / 2; 
+			float endX = (float)(LeftEdge + gw);
+			float centerX = LeftEdge + gw / 2 - it->srcW / 2;
 
-			float t = (float)elapsed / 1500.0f; 
+			float t = (float)elapsed / (float)it->totalFrames;
 
 			if (t < 0.2f) {
 				// 0~0.2s: 快速进场
@@ -145,7 +149,7 @@ void EffectManager::update() {
 		}
 		case EffectType::SPELL_NAME:
 		{
-			float t = elapsed / 1000.0f; 
+			float t = MsFromFrames(elapsed) / 1000.0f;
 			if (t <= 0.3f) {
 				// 前 0.3s：快速收缩
 				float subT = t / 0.3f;
@@ -167,9 +171,9 @@ void EffectManager::update() {
 			break;
 		}
 		case EffectType::CREATE_BARRAGE:
-			if (now - it->lastFrameTime >= (DWORD)it->frameInterval) {
+			if (frame - it->lastFrame >= it->frameInterval) {
 				it->currentFrame++;
-				it->lastFrameTime = now;
+				it->lastFrame = frame;
 				if (it->currentFrame >= (int)it->totalFrames) it->active = false;
 			}
 			break;
@@ -178,16 +182,15 @@ void EffectManager::update() {
 	}
 }
 
-void EffectManager::draw() {
-	DWORD now = GetTickCount();
-
+void EffectManager::draw(std::int64_t frame) {
 	for (const auto& eff : effects) {
 		if (!eff.active) continue;
 
+		std::int64_t elapsed = (eff.startFrame < 0) ? 0 : frame - eff.startFrame;
+
 		if (eff.type == EffectType::EXPLOSION) {
 			// 从小到大缩放动画
-			long elapsed = now - eff.startTime;
-			float progress = elapsed / 300.0f;
+			float progress = (eff.totalFrames > 0) ? (float)elapsed / (float)eff.totalFrames : 1.0f;
 			if (progress > 1.0f) progress = 1.0f;
 
 			// Scale: 0.2 -> 1.5
@@ -204,7 +207,6 @@ void EffectManager::draw() {
 			putimagePNG((int)eff.x, (int)eff.y, eff.srcW, eff.srcH, eff.imgPtr, p.x, p.y, eff.srcW, eff.srcH);
 		}
 		else if (eff.type == EffectType::SPELL_CUTIN) {
-			long elapsed = now - eff.startTime;
 			drawSpellRibbons(elapsed);
 			putimagePNG((int)eff.x, (int)eff.y, eff.srcW, eff.srcH, eff.imgPtr, eff.srcX, eff.srcY, eff.srcW, eff.srcH);
 		}
@@ -242,7 +244,9 @@ void EffectManager::clearSpellName() {
 	}
 }
 
-void EffectManager::drawSpellRibbons(long elapsed) {
+void EffectManager::drawSpellRibbons(std::int64_t elapsedFrames) {
+	// speed 常量按毫秒校准，这里换算回毫秒等效值以保持原有滚动速度。
+	long elapsed = MsFromFrames(elapsedFrames);
 	int imgW = imgRibbon.getwidth();
 	int imgH = 15;
 	if (imgW <= 0) return; // 防止除以0

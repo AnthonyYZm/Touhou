@@ -2,21 +2,27 @@
 #pragma execution_character_set("utf-8")
 #include "Enemy.h"
 #include "Bullet.h"
-#include "Boss.h"       
+#include "Boss.h"
 #include "Movement.h"
 #include <cstdint>
+#include <functional>
 #include <vector>
 
-// 关卡作者提供的静态刷怪配置。
-// 它只描述“要生成什么”，不保存已生成数量等运行时数据。
-struct SpawnGroupDef {
-	int count = 0;                       // 本组总敌人数
-	int intervalMs = 0;                  // 两只敌人之间的生成间隔，单位毫秒
-	int hp = 0;                           // 每只敌人的生命值
-	eType type = eType::normal;          // normal 普通敌人，elf 精英敌人
-	float startX = 0, startY = 0;        // 每只敌人的出生坐标
-	MoveStrategy moveLogic;              // 敌人出生后使用的移动轨迹
-	std::vector<BarrageTask> initTasks;  // 每只敌人出生时附带的弹幕任务
+// 一条独立的敌人生成指令；运行时会为它创建独立 Enemy 和脚本状态。
+struct EnemySpawnDef {
+	std::uint64_t delayFrames = 0;       // 相对 StageEvent 的出生延迟
+	int hp = 1;                          // 初始生命值
+	eType type = eType::normal;          // normal、elf 或 boss
+	float startX = 0, startY = 0;        // 出生坐标
+	MoveStrategy moveLogic;              // 此实例专属的移动脚本
+	std::vector<BarrageTask> initTasks;  // 此实例专属的发射器配置
+	std::vector<BossPhase> bossPhases;   // Boss 阶段脚本；普通敌人留空
+	BossPhaseEvent onBossEvent;          // Boss 阶段特效/音效回调
+};
+
+// 一次关卡事件可以同时安排多个配置不同的敌人实例。
+struct SpawnWaveDef {
+	std::vector<EnemySpawnDef> members;
 };
 
 // 将毫秒换算为 60Hz 游戏逻辑帧，向上取整。
@@ -27,16 +33,14 @@ constexpr std::uint64_t GameFramesFromMilliseconds(std::uint64_t milliseconds) {
 
 class EnemyManager {
 private:
-	// 正在逐只生成的刷怪组运行时状态。
-	struct PendingSpawnGroup {
-		SpawnGroupDef definition;          // 该组的静态配置
-		int spawnedCount = 0;              // 已生成数量
-		std::uint64_t nextSpawnFrame = 0;   // 下一只应生成的世界帧
-		std::uint64_t intervalFrames = 1;   // 生成间隔换算后的帧数
+	// 每个成员独立排程，避免一组敌人共用计数器或控制配置。
+	struct PendingEnemySpawn {
+		EnemySpawnDef definition;
+		std::uint64_t spawnFrame = 0;
 	};
 
 	std::vector<Enemy*> enemyList; // 已创建并由 EnemyManager 负责释放的敌人
-	std::vector<PendingSpawnGroup> pendingSpawnGroups; // 尚未生成完毕的刷怪组
+	std::vector<PendingEnemySpawn> pendingEnemySpawns;
 	unsigned int aliveEnemy; // 旧统计字段；清场判定使用容器状态，不依赖此计数
 	void updateSpawns(std::uint64_t worldFrame);
 
@@ -44,13 +48,13 @@ public:
 	EnemyManager();
 	~EnemyManager();
 
-	void scheduleSpawnGroup(const SpawnGroupDef& group, std::uint64_t worldFrame);
-	void createEnemy(const SpawnGroupDef& group);
+	void scheduleSpawnWave(const SpawnWaveDef& wave, std::uint64_t worldFrame);
+	void createEnemy(const EnemySpawnDef& definition, std::int64_t frame);
 	void moveEnemy(std::uint64_t worldFrame);
 	void InitRound();
 	bool checkEnemyClear();
 	void clearEnemy();
-	void retreatNonBossEnemies();
+	void retreatNonBossEnemies(std::int64_t frame);
 	void drawAll(); 
 	void outBound();
 
@@ -63,7 +67,7 @@ public:
 			delete enemy;
 		}
 		enemyList.clear();
-		pendingSpawnGroups.clear();
+		pendingEnemySpawns.clear();
 	}
 
 	void addEnemy(Enemy* newEnemy) {

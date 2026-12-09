@@ -1,80 +1,30 @@
-#pragma once	
+#pragma once
 #include "Role.h"
+#include "FrameClock.h"
 #include "EnemyManager.h"
 
 
-enum class bType : int {
-	down_st,
-	windmill_st,
-	firework,
-	circle_mill,
-	pincer_aim,
-	random_rain,
-	pincer_rain,
-	star_fall,
-	windmill_switching,
-	windmill,
-	curved_petal,
-	brake_aim_ring,
-	mirror_sine_wall,
-	orbit_release
-};
-
-// 子弹运动状态。保留原有直线、环绕和延迟加速表现，并为高级弹幕提供明确语义。
-enum class BulletMotion {
-	LINEAR,
-	ORBIT,
-	EXPANDING_ORBIT,
-	DELAYED_ACCELERATION,
-	CURVE_THEN_STRAIGHT,
-	BRAKE_THEN_AIM,
-	ORBIT_THEN_RELEASE,
-	SINE_WAVE
-};
-
-enum class BulletStyle {
-	GREEN_, 
-	BLUE_,
-	RED_,
-	RICE_BULE,
-	RICE_RED,
-	BLUE_BIG    
-};
-
 struct BulletRect {
 	int x, y, w, h;
-};;
+};
 
+// 弹幕管理器，同时也是「一颗子弹」的载体。
+//
+// 全局只有一个实例（Game::Barr）真正承担管理职责：它持有 barrList（存活表）与
+// freeList（对象池），并对外提供 SpawnPattern / update / clearBarrage 等接口。
+// 其余 Barrage 实例只是被管理的数据，自身的管理容器始终为空。
+//
+// 子弹的行为不再由枚举分支决定：每颗子弹持有一个 BulletTrajectory，按弹型给出的
+// 指令程序自走。本类只负责对象生命周期、绘制与碰撞，不理解任何具体弹型。
 class Barrage : public Role{
 private:
-	float speed;
-	float rSpeed;
-	float radian;	
-	float vx, vy;	
-	BulletMotion motion;
-	// 新运动的生命周期状态：时间均以 bornTime 为基准，避免 TickCount 回绕比较问题。
-	DWORD bornTime;
-	DWORD switchDelay;
-	int motionPhase;
-	float motionAngle;
-	float motionSpeed;
-	float turnRate;
-	float deceleration;
-	float targetX, targetY;
-	float originX, originY;
-	float travelled;
-	float waveAmplitude;
-	float waveFrequency;
-	float releaseSpeed;
-	float radiusGrowth;
-	float radius;
+	BulletTrajectory trajectory;
+	std::int64_t bornFrame = -1; // 仅供组锁定寿命使用；轨迹按实际更新次数推进。
 	static const int darkGreenWidth;
 	static const int darkGreenHeight;
 	static const int riceWidth;
 	static const int riceHeight;
-	static int wheelGroup;
 	bool outBound;
-	DWORD t1, t2;
 	static IMAGE mxtsSpell;
 	static IMAGE imgGreen;
 	static IMAGE imgBlue;
@@ -84,50 +34,58 @@ private:
 	static IMAGE imgRed;
 	IMAGE cacheImg;
 	bool isRotated;
+	int rotationBin;
 	static int globalGroupID;
 	int groupID;
-	BulletStyle style;	
-	bool appendBullet(Barrage* bullet);
+	BulletStyle style;
+	TrajectoryStep advance(std::int64_t frame);
+	void recycleDead();
+
+	// 对象池：回收的子弹对象留着重用，避免高频 new/delete 与重复加载纹理。
+	// freeList 与 barrList 始终不相交：进 freeList 的对象同一时刻已被移出 barrList。
+	std::vector<Barrage*> freeList;
+	// true 表示对象当前在 freeList 里；防止重复归还导致池内出现重复指针。
+	bool pooled;
+	Barrage* acquire(float _x, float _y, BulletStyle s);
+	void release(Barrage* bullet);
+	void resetForReuse(float _x, float _y, BulletStyle s);
 
 public:
 
-	bool isFriendly;	
+	bool isFriendly;
 
 	Barrage(float _x = 0, float _y = 0, BulletStyle _style = BulletStyle::GREEN_);
 	~Barrage();
 	void draw() override;
 	void move() override;
+	// 带逻辑帧参数的入口：战斗主循环调用这个，move() 只是它的无参转发。
+	void move(std::int64_t frame);
 
-	void Normal(Enemy& e, float speed, BulletStyle s);
-	void randomRain(float speed, BulletStyle s);
-	void straightMill(Enemy& e, float speed, float baseAngle, int num, int x0, int y0, int dir, BulletStyle s = BulletStyle::GREEN_);
-	void straightMill2(Enemy& e, float speed, float baseAngle, int num, int x0, int y0, int dir, BulletStyle s = BulletStyle::GREEN_);
-	void fireWork(Enemy& e, float speed, int num, int x0, int y0, BulletStyle s = BulletStyle::GREEN_);
-	void circleMill(Enemy& e, float speed, int r, int num, int x0, int y0, BulletStyle s = BulletStyle::GREEN_);
-	void pincerAim(Enemy& e, float targetX, float targetY, float speed, int spacing, int pairNum, int x0, int y0, BulletStyle s = BulletStyle::GREEN_);
-	void fiveStar(Enemy& e, int currentStep, int totalSteps, float R_orbit, float r_star, float stretchSpeed, float normalAcc, 
-		DWORD releaseTime, int starCount, int x0, int y0, BulletStyle s = BulletStyle::GREEN_);
-	void directionalMill(Enemy& e, float speed, float baseAngle, int num, int x0, int y0, int dir, BulletStyle s = BulletStyle::GREEN_);
-	// 曲线花瓣、定向刹停环、镜像正弦风墙和环绕切向释放。
-	void curvedPetal(Enemy& e, float speed, float baseAngle, int num, DWORD curveTime, int dir, float turnRate, int x0, int y0, BulletStyle s = BulletStyle::GREEN_);
-	void brakeAimRing(Enemy& e, float targetX, float targetY, float speed, float baseAngle, int num, DWORD waitTime, float deceleration, int x0, int y0, BulletStyle s = BulletStyle::GREEN_);
-	void mirrorSineWall(Enemy& e, float speed, float frequency, int perSide, float amplitude, int dir, float downwardDrift, int x0, int y0, BulletStyle s = BulletStyle::GREEN_);
-	void orbitRelease(Enemy& e, float speed, float angularSpeed, int num, DWORD orbitTime, int dir, float radiusGrowth, int x0, int y0, BulletStyle s = BulletStyle::GREEN_);
-	
-	void update();
+	// 发射一次弹型。lockedGroup >= 0 时整批子弹共享该组号并进入锁定状态，
+	// 组内成员全部离场后由 update() 统一解锁。返回实际生成的子弹数。
+	int SpawnPattern(const ShotPattern& pattern, const EmitContext& ctx, int lockedGroup = -1);
+
+	void update(std::int64_t frame);
 	void reset();
 	void clearBarrage();
-	void collision();
-	bool isAlive() const { return alive; }	
+	void cancelBarrage(); // 战斗消弹保留免疫弹；整局重置仍使用 clearBarrage。
+	// 预先构造 count 个空闲对象，避免首个高密度波次在战斗中途触发分配尖峰。
+	void warmPool(size_t count);
+	int getPoolSize() const { return (int)freeList.size(); }
+	void collision(std::int64_t frame);
+	bool isAlive() const { return alive; }
 	void calRotation();
 	std::vector<Barrage*> barrList;
+
+	// 组号由调度器在每轮连发开始时申请，保证不同任务的锁定互不干扰。
+	static int AllocGroup() { return ++globalGroupID; }
 
 	int getBarrageCount() const { return (int)barrList.size(); }
 	BulletStyle getStyle() const { return style; }
 	int getWidth() const;
 	int getHeight() const;
 	static BulletRect getRect(BulletStyle s);
-	void setVx(float _vx) { vx = _vx; }
-	void setVy(float _vy) { vy = _vy; }
+	bool isCancelImmune() const { return trajectory.IsCancelImmune(); }
+	void setVx(float value) { trajectory.SetVelocity(value, trajectory.vy); }
+	void setVy(float value) { trajectory.SetVelocity(trajectory.vx, value); }
 };
-

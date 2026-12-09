@@ -19,7 +19,7 @@ private:
 	void ClearBullets();
 	Enemy* GetTrainingBoss();
 	void SpawnTrainingBullet(float x, float y, float vx, float vy);
-	void UpdateTrainingBullets();
+	void UpdateTrainingBullets(int frame);
 	bool CheckHeroHit(const Barrage& bullet) const;
 
 public:

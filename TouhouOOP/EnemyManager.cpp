@@ -12,45 +12,23 @@ EnemyManager::~EnemyManager() {
 }
 
 
-void EnemyManager::scheduleSpawnGroup(
-	const SpawnGroupDef& group,
+void EnemyManager::scheduleSpawnWave(
+	const SpawnWaveDef& wave,
 	std::uint64_t worldFrame) {
-	if (group.count <= 0) return; // 数量无效时不排入生成计划
-
-	PendingSpawnGroup pending;
-	pending.definition = group;        // 保存这组敌人的静态参数
-	pending.nextSpawnFrame = worldFrame; // 第一只在当前世界帧生成
-
-	// 把毫秒间隔转成逻辑帧。
-	// 间隔为 0 时仍至少隔 1 帧生成下一只。
-	pending.intervalFrames = group.intervalMs <= 0
-		? 1
-		: GameFramesFromMilliseconds(
-			static_cast<std::uint64_t>(group.intervalMs));
-
-	pendingSpawnGroups.push_back(std::move(pending));
+	for (const EnemySpawnDef& member : wave.members) {
+		pendingEnemySpawns.push_back({ member, worldFrame + member.delayFrames });
+	}
 }
 
 void EnemyManager::updateSpawns(std::uint64_t worldFrame) {
-	for (auto it = pendingSpawnGroups.begin();
-		it != pendingSpawnGroups.end();) {
-		if (worldFrame < it->nextSpawnFrame) {
-			++it; // 这组还没到下一只敌人的生成时间
+	for (auto it = pendingEnemySpawns.begin(); it != pendingEnemySpawns.end();) {
+		if (worldFrame < it->spawnFrame) {
+			++it;
 			continue;
 		}
 
-		createEnemy(it->definition); // 生成一只
-		++it->spawnedCount;
-
-		if (it->spawnedCount >= it->definition.count) {
-			// 整组生成完毕，移除运行时计划。
-			it = pendingSpawnGroups.erase(it);
-		}
-		else {
-			// 计算这组下一只敌人的目标生成帧。
-			it->nextSpawnFrame += it->intervalFrames;
-			++it;
-		}
+		createEnemy(it->definition, static_cast<std::int64_t>(worldFrame));
+		it = pendingEnemySpawns.erase(it);
 	}
 }
 
@@ -58,16 +36,16 @@ void EnemyManager::updateSpawns(std::uint64_t worldFrame) {
 // 清场判定同时检查已生成敌人和仍在生成中的组。
 // 否则可能在一组尚未刷完时错误地认为场上已经清空。
 bool EnemyManager::checkEnemyClear() {
-	return enemyList.empty() && pendingSpawnGroups.empty();
+	return enemyList.empty() && pendingEnemySpawns.empty();
 }
 
-void EnemyManager::retreatNonBossEnemies() {
-	const DWORD now = GetTickCount(); // 当前系统毫秒时钟，用于对齐敌人出生计时
+void EnemyManager::retreatNonBossEnemies(std::int64_t frame) {
 	for (Enemy* enemy : enemyList) {
 		if (enemy == nullptr || !enemy->isAlive() || enemy->type == eType::boss) continue;
 		const float startX = enemy->x; // 退场开始时固定的水平位置
 		const float startY = enemy->y; // 退场开始时的位置
-		const int exitStartMs = (int)(now - enemy->birthTime); // 退场开始时的敌人年龄
+		// 退场开始时的敌人年龄（毫秒）。移动策略仍以毫秒为参数。
+		const int exitStartMs = (enemy->birthFrame < 0) ? 0 : MsFromFrames(frame - enemy->birthFrame);
 		enemy->setStrategy([startX, startY, exitStartMs](Enemy* target, int elapsedMs) {
 			const int relativeMs = elapsedMs > exitStartMs ? elapsedMs - exitStartMs : 0; // 进入退场后的时间
 			const float elapsedSeconds = relativeMs * 0.001f; // 转为秒以计算离场距离
@@ -80,24 +58,25 @@ void EnemyManager::retreatNonBossEnemies() {
 	}
 }
 
-void EnemyManager::createEnemy(const SpawnGroupDef& group) {
-	Enemy* newEnemy = new Enemy(group.startX, group.startY, group.hp);
-	newEnemy->type = group.type;
+void EnemyManager::createEnemy(const EnemySpawnDef& definition, std::int64_t frame) {
+	const int initialHp = definition.type == eType::boss && definition.hp <= 0
+		? 2000 : definition.hp;
+	Enemy* newEnemy = new Enemy(definition.startX, definition.startY, initialHp);
+	newEnemy->type = definition.type;
 	newEnemy->alive = true;
-	if (newEnemy->type == eType::boss) {
-		newEnemy->maxHp = (group.hp > 0) ? group.hp : 2000; // 默认2000血
-		newEnemy->hp = newEnemy->maxHp;
-		newEnemy->phase = 1; 
-	}
-	// 注入移动策略
-	newEnemy->setStrategy(group.moveLogic);
-	// 注入弹幕任务
-	for (auto task : group.initTasks) {
-		// 普通敌人同样支持 startDelay，避免编队的首发在出生瞬间完全重叠。
-		task.lastTime = newEnemy->birthTime - task.interval + task.startDelay;
-		task.lastBurstTime = 0;
+	newEnemy->birthFrame = frame;
+	newEnemy->setStrategy(definition.moveLogic);
+	for (BarrageTask task : definition.initTasks) {
+		// 预置 lastTime，使第一次发射落在“出生帧 + startDelay”。
+		// 有符号帧号，startDelay 小于 interval 时得到负值而不是下溢。
+		task.lastTime = frame - task.interval + task.startDelay;
+		task.lastBurstTime = -1;
 		task.currentBurst = 0;
+		task.groupId = -1;
 		newEnemy->AddTask(task);
+	}
+	if (definition.type == eType::boss && !definition.bossPhases.empty()) {
+		newEnemy->configureBossPhases(definition.bossPhases, definition.onBossEvent);
 	}
 	enemyList.push_back(newEnemy);
 	aliveEnemy++;
@@ -109,7 +88,7 @@ void EnemyManager::moveEnemy(std::uint64_t worldFrame) {
 		Enemy* e = *it;
 		if (e == nullptr) continue;
 		if (e->isAlive()) {
-			e->move(); 
+			e->move(static_cast<std::int64_t>(worldFrame)); 
 		}
 	}
 }
@@ -160,7 +139,7 @@ void EnemyManager::clearEnemy() {
 		delete e;
 	}
 	enemyList.clear();
-	pendingSpawnGroups.clear();
+	pendingEnemySpawns.clear();
 }
 
 void EnemyManager::InitRound() {

@@ -1,74 +1,64 @@
 #pragma once
 #pragma execution_character_set("utf-8")
 #include "Library.h"
+#include "FrameClock.h"
+#include "BulletProgram.h"
+#include <memory>
 
 enum class EmitterAnchor {
-    ENEMY_CENTER,
-    ENEMY_OFFSET,
-    SCREEN_ABSOLUTE
+    ENEMY_CENTER,   // 以敌人中心为发射点
+    ENEMY_OFFSET    // 以敌人中心加上 (offsetX, offsetY) 为发射点
 };
 
-// 弹幕任务结构体 
+// 一个弹幕任务 = 一份弹型（ShotPattern）+ 一套调度规则。
+//
+// 弹型回答「打出去是什么形状」，调度回答「什么时候打、打几发、从哪打」。两者
+// 分离之后，同一份弹型可以被任意敌人复用，而每个敌人各自保留自己的发射节拍与
+// 角度累计状态——这正是旧版把 13 个位置参数塞进构造函数时做不到的。
+// 时间字段统一以逻辑帧存储（见 FrameClock.h），构造参数仍按毫秒传入并在内部换算，
+// 因此关卡数据里的毫秒字面量保持原样。
 struct BarrageTask {
-    int type;            // 弹幕类型 
-    DWORD lastTime;      // 上一次发射的时间
-    int interval;        // 发射间隔 
-    float speed;         // 速度
-    float omega;         // 角速度 或 半径参数
-    int num;             // 数量
-    int r;               // 半径 (用于wheel等)
-    int dir;             // 方向 (用于straightMill等)
-    int x0, y0;          // 发射位置
-    float acc;		   	 // 加速度 
-    int burstCount;      // 连发次数 
-    int burstInterval;   // 连发间隔
-    int currentBurst;    // 当前连发计数
-    float currentAngle;  // 当前角度 (用于旋转类弹幕)
-    DWORD lastBurstTime; // 上一发时间
-    int style;           // 弹幕样式
-    int startDelay;      // 阶段开始后的首次发射延迟，用于错开不同弹幕周期
-    unsigned int jitterState; // 风车错位用的任务私有伪随机状态，禁止不同任务共享
-    EmitterAnchor anchorMode; // 发射点锚定方式，默认随敌人中心移动
-    int offsetX;
-    int offsetY;
-    bool requireHolding;      // true 时仅在移动策略报告 HOLDING 后发射
-    int requiredMotionSegment; // -1 表示任意路点段
-    bool invertDirectionBySegment; // 奇数路点段反转旋转方向
+    std::shared_ptr<const ShotPattern> pattern; // 只读弹型；为空表示该任务不发射
 
-    BarrageTask(int _type, int _interval, float _speed, float _omega, int _num, int _r = 0, 
-        int _dir = 1, int _x = 0, int _y = 0, float _acc = 0.0f, 
-        int _burstCount = 1, int _burstInterval = 0, int _style = 0) {
-        type = _type;
-        interval = _interval;
-        speed = _speed;
-        omega = _omega;
-        num = _num;
-        r = _r;
-        dir = _dir;
-        x0 = _x; y0 = _y;
-        lastTime = 0;
-        burstCount = _burstCount;
-        burstInterval = _burstInterval;
-        acc = _acc;
-        currentBurst = 0;
-        lastBurstTime = 0;
-		currentAngle = 0.0f;
-		style = _style;
-        startDelay = 0;
-        // 由任务配置生成稳定但彼此独立的种子；不使用函数 static 或全局 rand 状态。
-        jitterState = 2166136261u;
-        jitterState = (jitterState ^ (unsigned int)_type) * 16777619u;
-        jitterState = (jitterState ^ (unsigned int)_x) * 16777619u;
-        jitterState = (jitterState ^ (unsigned int)_y) * 16777619u;
-        jitterState = (jitterState ^ (unsigned int)(_dir + 3)) * 16777619u;
-        jitterState = (jitterState ^ (unsigned int)(static_cast<int>(_style) + 7)) * 16777619u;
-        if (jitterState == 0) jitterState = 1;
-        anchorMode = EmitterAnchor::ENEMY_CENTER;
-        offsetX = 0;
-        offsetY = 0;
-        requireHolding = false;
-        requiredMotionSegment = -1;
-        invertDirectionBySegment = false;
+    int interval = 0;             // 发射间隔，帧
+    int burstCount = 1;           // 连发次数
+    int burstInterval = 0;        // 连发间隔，帧
+    std::int64_t lastTime = 0;    // 上一次发射所在的逻辑帧
+    std::int64_t lastBurstTime = -1;
+    int currentBurst = 0;         // 当前连发序号；星形弹用它表示绘制到第几步
+
+    float currentAngle = 0.0f;    // 累计角度（度），旋转类弹型每发递增
+    float omega = 0.0f;           // 每发角度增量（度）
+    float headingBias = 0.0f;     // 叠加在角度增量上的固定偏移（度），用于制造错位
+    float headingJitter = 0.0f;   // 角度增量上的随机扰动幅度（度），0 表示不抖
+    int dir = 1;
+    int swingPauseMs = 0;         // >0 启用摆头：扫射一段时间后停顿并反向，如此往复
+
+    int startDelay = 0;           // 阶段开始后的首次发射延迟，帧
+    unsigned int jitterState = 1; // 任务私有伪随机状态，不同任务不得共享
+
+    EmitterAnchor anchorMode = EmitterAnchor::ENEMY_CENTER;
+    int offsetX = 0, offsetY = 0;
+
+    bool requireHolding = false;      // true 时仅在移动策略报告 HOLDING 后发射
+    int requiredMotionSegment = -1;   // -1 表示任意路点段
+
+    // 组锁定由弹型自己声明（ShotPattern::LocksGroup），这里只保存调度器分配的组号。
+    int groupId = -1;             // -1 表示尚未分配；同一轮连发共用同一个组号
+
+    BarrageTask() = default;
+
+    // intervalMs / burstMs 按毫秒传入，这里换算成帧后存储。
+    BarrageTask(const ShotPattern& shot, int intervalMs, int burst = 1, int burstMs = 0)
+        : pattern(std::make_shared<const ShotPattern>(shot)),
+          interval(IntervalFramesFromMs(intervalMs)),
+          burstCount(burst),
+          burstInterval(FramesFromMs(burstMs)) {
+        // 构造函数按固定顺序执行，所以用单调计数器派生种子仍然可复现，
+        // 同时保证每个任务的抖动序列彼此独立。
+        static unsigned int seedSequence = 0x9E3779B9u;
+        seedSequence = seedSequence * 1664525u + 1013904223u;
+        jitterState = seedSequence | 1u;
     }
 };
 
