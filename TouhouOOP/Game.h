@@ -10,6 +10,7 @@
 #include "Barrage.h"
 #include "EnemyManager.h"
 #include "StageTimeline.h"
+#include "StageConfig.h"
 #include "Boss.h"
 #include "Item.h"
 #include "Audio.h"
@@ -62,6 +63,23 @@ class Game {
 	RLTrainingServer* rlTrainingServer;
 	HANDLE aiProcessHandle = NULL;
 
+	// 控制台实时帧率与分阶段耗时统计
+	struct FrameStats {
+		bool enabled = true;
+		bool f3Pressed = false;
+		int frames = 0;
+		double sumWorkMs = 0.0;
+		double maxWorkMs = 0.0;
+		double sumBgMs = 0.0;
+		double sumBarrMs = 0.0;
+		double sumEnemyMs = 0.0;
+		double sumFxMs = 0.0;
+		double sumPresentMs = 0.0;
+		double lastBarrMs = 0.0;
+		double lastEnemyMs = 0.0;
+	};
+	FrameStats frameStats;
+
 	// 离屏缓冲区（固定游戏分辨率，用于缩放输出）
 	HDC     offDC   = nullptr;
 	HBITMAP offBmp  = nullptr;
@@ -71,16 +89,15 @@ class Game {
 	void mapWindowToGame(int winX, int winY, int& gameX, int& gameY);
 	// 每帧将离屏缓冲等比缩放输出到窗口
 	void presentScaled();
-	// Sanae 使用普通 Enemy 实例；阶段配置是该实例独占的控制器数据。
-	EnemySpawnDef MakeSanaeBossSpawn();
-	void AddSanaePhases(std::vector<BossPhase>& phases);
-	void AddSanaeBossEvent(std::vector<StageEvent>& events, std::uint64_t frame);
-	void InitStageDemo(std::vector<StageEvent>& events);
+	// 关卡配置统一放在 StageConfig.h/.cpp；Game 只注入运行时演出回调。
+	StageConfig::StageHooks makeStageHooks();
 
 public:
 
 	static AudioManager Audio;
 	static EffectManager Effects;
+	static Spellcard Spell;
+	static ScreenEffect Screen;
 	static BackgroundManager BG;
 
 	Game();

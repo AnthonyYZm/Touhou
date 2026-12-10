@@ -1,53 +1,76 @@
 #pragma execution_character_set("utf-8")
 #include "Boss.h"
+#include "Effect.h"
 
 #include <algorithm>
 #include <utility>
 
-BossController::BossController(std::vector<BossPhase> phaseDefinitions, BossPhaseEvent phaseEvent)
+BossController::BossController(std::vector<BossPhase> phaseDefinitions, BossPhaseEvent phaseEvent, Spellcard* spell)
     : phases(std::move(phaseDefinitions)),
       currentPhaseIdx(0),
       phaseStartFrame(-1),
+      moveStartFrame(-1),
       lastFrame(0),
+      lastStrategyVersion(0),
       phaseLoaded(false),
-      onEvent(std::move(phaseEvent)) {
+      onEvent(std::move(phaseEvent)),
+      spellcard(spell) {
 }
 
 void BossController::enterCurrentPhase(Enemy& enemy) {
     if (currentPhaseIdx < 0 || currentPhaseIdx >= static_cast<int>(phases.size())) return;
 
-    const BossPhase& phase = phases[currentPhaseIdx];
+    BossPhase& phase = phases[currentPhaseIdx];
     // phaseStartFrame 由首次 update 锚定到真实逻辑帧，这里先置为未锚定。
     phaseStartFrame = -1;
+    moveStartFrame = -1;
+    for (PhaseTrigger& trigger : phase.triggers) {
+        trigger.fired = false;
+    }
+
     enemy.ClearTasks();
     for (BarrageTask task : phase.tasks) {
         // 预置 lastTime 为相对阶段起点的偏移，使第一次发射落在
         // “阶段开始 + 演出时间 + 任务延迟”。有符号帧号，偏移为负时不会下溢。
-        task.lastTime = static_cast<std::int64_t>(phase.waitTime) - task.interval + task.startDelay;
+        task.lastTime = static_cast<std::int64_t>(phase.waitFrames) - task.interval + task.startDelay;
         task.lastBurstTime = -1; // 哨兵：摆头型任务首次进入时再锚定
         task.currentBurst = 0;
         task.groupId = -1;       // 每个阶段重新分配锁定组，避免沿用上一阶段的组号
         enemy.AddTask(task);
     }
 
+    enemy.setStrategy(phase.moveLogic);
+    lastStrategyVersion = enemy.getStrategyVersion();
+
     enemy.maxHp = phase.phaseHp;
     enemy.hp = phase.phaseHp;
     phaseLoaded = true;
-    if (phase.isSpellCard && onEvent) onEvent(enemy.x, enemy.y, 1);
+    if (phase.isSpellCard && spellcard != nullptr) {
+        spellcard->Start(phase.spellID, phase.spellName, phase.durationFrames, phase.spellBonus);
+    }
+    if (phase.isSpellCard && onEvent) onEvent(enemy.x, enemy.y, kBossEventSpellStart);
 }
 
-void BossController::advancePhase(Enemy& enemy) {
-    if (onEvent) onEvent(enemy.x, enemy.y, 2);
+void BossController::advancePhase(Enemy& enemy, bool captured) {
+    if (currentPhaseIdx >= 0 && currentPhaseIdx < static_cast<int>(phases.size())
+        && phases[currentPhaseIdx].isSpellCard && spellcard != nullptr) {
+        spellcard->End(captured);
+    }
+    if (onEvent) onEvent(enemy.x, enemy.y, kBossEventPhaseClear);
     enemy.ClearTasks();
     ++currentPhaseIdx;
     phaseLoaded = false;
-    if (currentPhaseIdx >= static_cast<int>(phases.size())) enemy.alive = false;
+    if (currentPhaseIdx >= static_cast<int>(phases.size())) {
+        enemy.alive = false;
+        if (onEvent) onEvent(enemy.x, enemy.y, kBossEventDefeated);
+    }
 }
 
 void BossController::update(Enemy& enemy, std::int64_t frame) {
     if (!enemy.alive) return;
     if (phases.empty()) {
         enemy.alive = false;
+        if (onEvent) onEvent(enemy.x, enemy.y, kBossEventDefeated);
         return;
     }
     if (!phaseLoaded) enterCurrentPhase(enemy);
@@ -57,21 +80,50 @@ void BossController::update(Enemy& enemy, std::int64_t frame) {
     // 首次进入本阶段时，把相对偏移锚定到当前逻辑帧。
     if (phaseStartFrame < 0) {
         phaseStartFrame = frame;
+        moveStartFrame = frame;
         for (BarrageTask& task : enemy.GetTasks()) task.lastTime += frame;
     }
 
-    const BossPhase& phase = phases[currentPhaseIdx];
+    BossPhase& phase = phases[currentPhaseIdx];
     const std::int64_t elapsed = frame - phaseStartFrame;
+
+    // 阶段内血量阈值回调（对应 th08 lifeCallbackThresholds[4]）：
+    // 只触发一次，不推进阶段索引、不重置血量。
+    if (enemy.hp > 0 && phase.phaseHp > 0 && !phase.triggers.empty()) {
+        const float ratio = static_cast<float>(enemy.hp) / static_cast<float>(phase.phaseHp);
+        const std::size_t triggerLimit = (std::min)(phase.triggers.size(), static_cast<std::size_t>(kMaxPhaseTriggers));
+        for (std::size_t i = 0; i < triggerLimit; ++i) {
+            PhaseTrigger& trigger = phase.triggers[i];
+            if (!trigger.fired && ratio <= trigger.hpRatio) {
+                trigger.fired = true;
+                if (trigger.action) trigger.action(enemy);
+            }
+        }
+        for (BarrageTask& task : enemy.GetTasks()) {
+            if (task.lastTime == BarrageTask::kUnanchoredFrame) {
+                task.lastTime = frame - task.interval + task.startDelay;
+                task.lastBurstTime = -1;
+                task.currentBurst = 0;
+                task.groupId = -1;
+            }
+        }
+        if (enemy.getStrategyVersion() != lastStrategyVersion) {
+            lastStrategyVersion = enemy.getStrategyVersion();
+            moveStartFrame = frame;
+        }
+    }
+
+    if (moveStartFrame < 0) moveStartFrame = frame;
     // 移动策略仍以毫秒为参数（见 Movement.h），这里只在边界换算回去。
-    if (phase.moveLogic) phase.moveLogic(&enemy, MsFromFrames(elapsed));
-    if (elapsed < (std::max)(0, phase.waitTime)) enemy.fire = false;
+    if (enemy.mover) enemy.mover(&enemy, MsFromFrames(frame - moveStartFrame));
+    if (elapsed < (std::max)(0, phase.waitFrames)) enemy.fire = false;
 
     const float bossMargin = 70.0f;
     enemy.x = (std::max)(LeftEdge + bossMargin, (std::min)(LeftEdge + WIDTH - bossMargin, enemy.x));
     enemy.y = (std::max)(TopEdge + 70.0f, (std::min)(TopEdge + 240.0f, enemy.y));
 
-    if (enemy.hp <= 0 || elapsed >= (std::max)(0, phase.duration)) {
-        advancePhase(enemy);
+    if (enemy.hp <= 0 || elapsed >= (std::max)(0, phase.durationFrames)) {
+        advancePhase(enemy, enemy.hp <= 0);
     }
 }
 
@@ -93,11 +145,19 @@ int BossController::getSpellID() const {
     return -1;
 }
 
-int BossController::getPhaseTimeLeft() const {
+int BossController::getPhaseTimeLeftFrames() const {
     if (currentPhaseIdx < 0 || currentPhaseIdx >= static_cast<int>(phases.size())) return 0;
-    const int duration = phases[currentPhaseIdx].duration;
+    const int duration = phases[currentPhaseIdx].durationFrames;
     // 阶段尚未锚定时显示满时长。
-    if (phaseStartFrame < 0) return SecondsFromFrames(duration);
+    if (phaseStartFrame < 0) return (std::max)(0, duration);
     const std::int64_t remaining = static_cast<std::int64_t>(duration) - (lastFrame - phaseStartFrame);
-    return SecondsFromFrames(remaining);
+    return (remaining > 0) ? static_cast<int>(remaining) : 0;
+}
+
+int BossController::getPhaseTimeLeft() const {
+    return SecondsFromFrames(getPhaseTimeLeftFrames());
+}
+
+int BossController::getCurrentPhaseIndex() const {
+    return currentPhaseIdx;
 }

@@ -24,7 +24,7 @@ namespace {
     // 特效按波次抽样，避免高密度弹幕把大量 CREATE_BARRAGE 特效压入队列。
     void spawnBarrageEffectSampled(int index, float x, float y) {
         if (index == 0 || index % 8 == 0) {
-            Game::Effects.spawn(EffectType::CREATE_BARRAGE, x, y);
+            Game::Effects.spawn(EffectId::CreateBarrage, x, y);
         }
     }
 }

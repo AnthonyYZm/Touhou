@@ -3,6 +3,7 @@
 #include "Library.h"
 #include "FrameClock.h"
 #include "BulletProgram.h"
+#include <limits>
 #include <memory>
 
 enum class EmitterAnchor {
@@ -18,12 +19,14 @@ enum class EmitterAnchor {
 // 时间字段统一以逻辑帧存储（见 FrameClock.h），构造参数仍按毫秒传入并在内部换算，
 // 因此关卡数据里的毫秒字面量保持原样。
 struct BarrageTask {
+    static constexpr std::int64_t kUnanchoredFrame = (std::numeric_limits<std::int64_t>::min)();
+
     std::shared_ptr<const ShotPattern> pattern; // 只读弹型；为空表示该任务不发射
 
     int interval = 0;             // 发射间隔，帧
     int burstCount = 1;           // 连发次数
     int burstInterval = 0;        // 连发间隔，帧
-    std::int64_t lastTime = 0;    // 上一次发射所在的逻辑帧
+    std::int64_t lastTime = kUnanchoredFrame;    // 上一次发射所在的逻辑帧
     std::int64_t lastBurstTime = -1;
     int currentBurst = 0;         // 当前连发序号；星形弹用它表示绘制到第几步
 
@@ -95,8 +98,12 @@ public:
 
 // Put images
 
-inline void putimagePNG(int x, int y, int srcW, int srcH, IMAGE* srcImg, int sx, int sy, int dstW, int dstH)
+inline void putimagePNG(int x, int y, int srcW, int srcH, IMAGE* srcImg, int sx, int sy, int dstW, int dstH, BYTE alpha = 255)
 {
+    if (alpha == 0 || srcImg == nullptr || srcImg->getwidth() <= 0 || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+        return;
+    }
+
     int clipLeft = LeftEdge;
     int clipTop = TopEdge;
     int clipRight = LeftEdge + WIDTH;
@@ -108,11 +115,14 @@ inline void putimagePNG(int x, int y, int srcW, int srcH, IMAGE* srcImg, int sx,
 
     HDC hDC = GetImageHDC(NULL);
     HDC hSrc = GetImageHDC(srcImg);
+    if (hDC == nullptr || hSrc == nullptr) {
+        return;
+    }
 
     BLENDFUNCTION bf = { 0 };
     bf.BlendOp = AC_SRC_OVER;
     bf.BlendFlags = 0;
-    bf.SourceConstantAlpha = 255;
+    bf.SourceConstantAlpha = alpha;
     bf.AlphaFormat = AC_SRC_ALPHA;
 
     // 绝大多数弹幕完整位于游戏区：直接绘制，避免每颗都 SaveDC/裁剪/RestoreDC。

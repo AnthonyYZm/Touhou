@@ -4,31 +4,91 @@
 
 EnemyManager::EnemyManager() {
 	aliveEnemy = 0;
+	bosses.fill(nullptr);
 }
 
 EnemyManager::~EnemyManager() {
 	for (auto* e : enemyList) delete e;
 	enemyList.clear();
+	bosses.fill(nullptr);
 }
 
 
 void EnemyManager::scheduleSpawnWave(
 	const SpawnWaveDef& wave,
-	std::uint64_t worldFrame) {
+	std::uint64_t worldFrame,
+	bool suppressNormalSpawns) {
+	const bool suppressed = (suppressNormalSpawns || isBossPresent()) && !wave.ignoreSuppress;
 	for (const EnemySpawnDef& member : wave.members) {
-		pendingEnemySpawns.push_back({ member, worldFrame + member.delayFrames });
+		if (suppressed && member.type != eType::boss) continue;
+		pendingEnemySpawns.push_back({ member, worldFrame + member.delayFrames, wave.ignoreSuppress });
 	}
 }
 
-void EnemyManager::updateSpawns(std::uint64_t worldFrame) {
+void EnemyManager::updateSpawns(std::uint64_t worldFrame, bool suppressNormalSpawns) {
 	for (auto it = pendingEnemySpawns.begin(); it != pendingEnemySpawns.end();) {
 		if (worldFrame < it->spawnFrame) {
 			++it;
 			continue;
 		}
 
-		createEnemy(it->definition, static_cast<std::int64_t>(worldFrame));
+		const bool suppressed = (suppressNormalSpawns || isBossPresent()) && !it->ignoreSuppress;
+		if (it->definition.type == eType::boss || !suppressed) {
+			createEnemy(it->definition, static_cast<std::int64_t>(worldFrame));
+		}
 		it = pendingEnemySpawns.erase(it);
+	}
+}
+
+Enemy* EnemyManager::getBoss(int slot) const {
+	if (slot < 0 || slot >= kMaxBossSlots) return nullptr;
+	return bosses[slot];
+}
+
+bool EnemyManager::isBossPresent() const {
+	for (const Enemy* boss : bosses) {
+		if (boss != nullptr && boss->isAlive()) return true;
+	}
+	return false;
+}
+
+bool EnemyManager::isBossDefeated(int slot) const {
+	if (slot < 0 || slot >= kMaxBossSlots) return true;
+	if (bosses[slot] != nullptr && bosses[slot]->isAlive()) return false;
+	for (const PendingEnemySpawn& pending : pendingEnemySpawns) {
+		if (pending.definition.type != eType::boss) continue;
+		const int pendingSlot = (pending.definition.bossSlot >= 0 && pending.definition.bossSlot < kMaxBossSlots)
+			? pending.definition.bossSlot
+			: 0;
+		if (pendingSlot == slot) return false;
+	}
+	return true;
+}
+
+void EnemyManager::unregisterBoss(const Enemy* enemy) {
+	if (enemy == nullptr) return;
+	for (Enemy*& slotPtr : bosses) {
+		if (slotPtr == enemy) slotPtr = nullptr;
+	}
+}
+
+void EnemyManager::setExitingReclaimFrames(int frames) {
+	exitingReclaimFrames = (frames < 1) ? 1 : frames;
+}
+
+void EnemyManager::pruneDeadEnemies() {
+	for (auto it = enemyList.begin(); it != enemyList.end();) {
+		Enemy* e = *it;
+		if (e == nullptr || !e->isAlive()) {
+			if (e != nullptr) {
+				unregisterBoss(e);
+				delete e;
+			}
+			it = enemyList.erase(it);
+		}
+		else {
+			++it;
+		}
 	}
 }
 
@@ -75,20 +135,38 @@ void EnemyManager::createEnemy(const EnemySpawnDef& definition, std::int64_t fra
 		task.groupId = -1;
 		newEnemy->AddTask(task);
 	}
-	if (definition.type == eType::boss && !definition.bossPhases.empty()) {
-		newEnemy->configureBossPhases(definition.bossPhases, definition.onBossEvent);
+	if (definition.type == eType::boss) {
+		const int slot = (definition.bossSlot >= 0 && definition.bossSlot < kMaxBossSlots)
+			? definition.bossSlot
+			: 0;
+		newEnemy->bossSlot = slot;
+		bosses[slot] = newEnemy;
+		if (!definition.bossPhases.empty()) {
+			newEnemy->configureBossPhases(definition.bossPhases, definition.onBossEvent, definition.spellcard);
+		}
 	}
 	enemyList.push_back(newEnemy);
 	aliveEnemy++;
 }
 
-void EnemyManager::moveEnemy(std::uint64_t worldFrame) {
-	updateSpawns(worldFrame);
+void EnemyManager::moveEnemy(std::uint64_t worldFrame, bool suppressNormalSpawns) {
+	updateSpawns(worldFrame, suppressNormalSpawns);
 	for (auto it = enemyList.begin(); it != enemyList.end(); ++it) {
 		Enemy* e = *it;
 		if (e == nullptr) continue;
 		if (e->isAlive()) {
-			e->move(static_cast<std::int64_t>(worldFrame)); 
+			e->move(static_cast<std::int64_t>(worldFrame));
+			if (e->isAlive() && e->type != eType::boss) {
+				if (e->motionState == MotionState::EXITING) {
+					++e->exitingFrames;
+					if (e->exitingFrames >= exitingReclaimFrames) {
+						e->alive = false;
+					}
+				}
+				else {
+					e->exitingFrames = 0;
+				}
+			}
 		}
 	}
 }
@@ -96,10 +174,15 @@ void EnemyManager::moveEnemy(std::uint64_t worldFrame) {
 void EnemyManager::outBound() {
 	for (auto it = enemyList.begin(); it != enemyList.end(); ) {
 		Enemy* e = *it;
+		if (e == nullptr) {
+			it = enemyList.erase(it);
+			continue;
+		}
 		// 敌人的坐标使用游戏区域坐标，而不是窗口原点坐标。
 		bool isOut = (e->y > Bottom + 100 || e->x < LeftEdge - 150 ||
 			e->x > LeftEdge + WIDTH + 150 || e->y < TopEdge - 300);
-		if (e->type != eType::boss && isOut) {
+		bool exitExpired = (e->motionState == MotionState::EXITING && e->exitingFrames >= exitingReclaimFrames);
+		if (e->type != eType::boss && (isOut || exitExpired)) {
 			delete e;
 			it = enemyList.erase(it);
 			continue;
@@ -140,6 +223,7 @@ void EnemyManager::clearEnemy() {
 	}
 	enemyList.clear();
 	pendingEnemySpawns.clear();
+	bosses.fill(nullptr);
 }
 
 void EnemyManager::InitRound() {

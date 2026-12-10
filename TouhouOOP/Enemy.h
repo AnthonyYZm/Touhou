@@ -3,9 +3,11 @@
 #include "Role.h"
 #include "FrameClock.h"
 #include "Bullet.h"
+#include <cstdint>
 #include <map>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 enum class eType : int {
@@ -25,6 +27,7 @@ enum class MotionState {
 class Enemy;
 class BossController;
 struct BossPhase;
+class Spellcard;
 
 // 定义移动策略函数签名：接收 自身指针 和 存活时间(ms)
 using MoveStrategy = std::function<void(Enemy*, int)>;
@@ -47,6 +50,7 @@ class Enemy : public Role {
 	static IMAGE imgSpellCircle;
 	float spellAngle = 0.0f;
 	std::unique_ptr<BossController> bossController;
+	std::uint32_t strategyVersion = 0;
 
 protected:
 
@@ -66,6 +70,8 @@ public:
 	int moveCount;
 	MotionState motionState;
 	int motionSegment;
+	int bossSlot = -1;
+	int exitingFrames = 0;
 	Enemy(float _x = 0, float _y = 0, int _hp = 1);
 
 	int col, frame, row, sx, sy;
@@ -81,17 +87,24 @@ public:
 		void move(std::int64_t frame);
 	~Enemy() override;
 	void configureBossPhases(std::vector<BossPhase> phases,
-		std::function<void(float, float, int)> onPhaseEvent = {});
+		std::function<void(float, float, int)> onPhaseEvent = {},
+		Spellcard* spellcard = nullptr);
 	bool hasBossController() const { return static_cast<bool>(bossController); }
 	bool isSpellCardState() const;
 	int getSpellID() const;
 	int getPhaseMaxHp() const;
 	int getPhaseTimeLeft() const;
+	int getPhaseTimeLeftFrames() const;
+	int getCurrentPhaseIndex() const;
 	void InitRound();
 	bool checkEnemyClear();
 	bool isFire() const { return fire; }
 	bool isAlive() const { return alive; }
-	void setStrategy(MoveStrategy ms) { mover = ms; }	
+	void setStrategy(MoveStrategy ms) {
+		mover = std::move(ms);
+		++strategyVersion;
+	}
+	std::uint32_t getStrategyVersion() const { return strategyVersion; }
 
 	void AddTask(BarrageTask task) { tasks.push_back(task); }
 	void ClearTasks() {	tasks.clear(); }

@@ -1,282 +1,620 @@
 #pragma execution_character_set("utf-8")
 #include "Effect.h"
+#include <algorithm>
+#include <cmath>
 
 namespace {
-	constexpr size_t kMaxTransientEffects = 160;
-	constexpr int kMaxCreateEffects = 48;
-	constexpr int kMaxClearEffects = 48;
+	IMAGE gImgDeadCircle;
+	IMAGE gImgClear;
+	IMAGE gImgBarrage;
+
+	BYTE clampAlphaByte(float value) {
+		if (value <= 0.0f) return 0;
+		if (value >= 255.0f) return 255;
+		return static_cast<BYTE>(value);
+	}
+
+	void drawSolidFullscreenOverlay(COLORREF color, BYTE alpha) {
+		if (alpha == 0) return;
+		HDC hDC = GetImageHDC(NULL);
+		if (hDC == nullptr) return;
+
+		static IMAGE pixelBlack(1, 1);
+		static IMAGE pixelWhite(1, 1);
+		static bool pixelsReady = false;
+		if (!pixelsReady) {
+			IMAGE* prev = GetWorkingImage();
+			SetWorkingImage(&pixelBlack);
+			putpixel(0, 0, BLACK);
+			SetWorkingImage(&pixelWhite);
+			putpixel(0, 0, WHITE);
+			SetWorkingImage(prev);
+			pixelsReady = true;
+		}
+
+		IMAGE* srcImg = (color == WHITE) ? &pixelWhite : &pixelBlack;
+		HDC hSrc = GetImageHDC(srcImg);
+		if (hSrc == nullptr) return;
+
+		BLENDFUNCTION bf = {};
+		bf.BlendOp = AC_SRC_OVER;
+		bf.BlendFlags = 0;
+		bf.SourceConstantAlpha = alpha;
+		bf.AlphaFormat = 0;
+		AlphaBlend(hDC, 0, 0, screenWidth, screenHeight, hSrc, 0, 0, 1, 1, bf);
+	}
 }
 
-EffectManager::EffectManager()
-	: loaded(false), activeCreateEffects(0), activeClearEffects(0) {
+// 数据表驱动全部瞬时特效：新增特效只需在表里加一行，不需要改 spawn / update / draw。
+const EffectTemplate kEffectTemplates[static_cast<int>(EffectId::Count)] = {
+	// Explosion
+	{
+		&gImgDeadCircle,
+		64, 0, 64, 64,
+		1,
+		0,
+		FramesFromMs(300),
+		false,
+		EFFECT_GROUP_TOP,
+		0.2f, 2.7f,
+		255.0f, 255.0f,
+		0,
+		0,
+		{}
+	},
+	// ClearSmall
+	{
+		&gImgClear,
+		65, 224, 30, 30,
+		3,
+		IntervalFramesFromMs(50),
+		0,
+		false,
+		EFFECT_GROUP_TOP,
+		1.0f, 1.0f,
+		255.0f, 255.0f,
+		0,
+		3,
+		{ { 65, 224 }, { 97, 224 }, { 158, 224 } }
+	},
+	// CreateBarrage
+	{
+		&gImgBarrage,
+		0, 0, 32, 32,
+		5,
+		IntervalFramesFromMs(30),
+		0,
+		false,
+		EFFECT_GROUP_BELOW_BULLETS,
+		0.5f, 2.0f,
+		255.0f, 255.0f,
+		0,
+		0,
+		{}
+	}
+};
+
+EffectManager::EffectManager() {
+	clear();
 }
 
 void EffectManager::init() {
 	if (loaded) return;
-	loadimage(&imgDeadCircle, L"resource/barrage/eff_deadcircle.png");
-	loadimage(&imgClear, L"resource/barrage/etama2.png");
+	loadimage(&gImgDeadCircle, L"resource/barrage/eff_deadcircle.png");
+	loadimage(&gImgClear, L"resource/barrage/etama2.png");
+	loadimage(&gImgBarrage, L"resource/barrage/bullet_create.png");
+	loaded = true;
+}
+
+void EffectManager::clear() {
+	for (int i = 0; i < kPoolCapacity; ++i) {
+		slots[i].active = false;
+	}
+	cursor = 0;
+	activeCount = 0;
+}
+
+bool EffectManager::spawn(EffectId id, float x, float y) {
+	const int index = static_cast<int>(id);
+	if (index < 0 || index >= static_cast<int>(EffectId::Count)) return false;
+
+	const EffectTemplate& tmpl = kEffectTemplates[index];
+	int found = -1;
+	for (int probe = 0; probe < kPoolCapacity; ++probe) {
+		const int candidate = (cursor + probe) % kPoolCapacity;
+		if (!slots[candidate].active) {
+			found = candidate;
+			break;
+		}
+	}
+	if (found < 0) return false; // 池满直接丢弃
+
+	cursor = (found + 1) % kPoolCapacity;
+
+	const int resolvedLifetime = (tmpl.lifetimeFrames > 0)
+		? tmpl.lifetimeFrames
+		: tmpl.frameCount * (std::max)(1, tmpl.frameInterval);
+
+	EffectInstance& inst = slots[found];
+	inst.active = true;
+	inst.id = id;
+	inst.tmpl = &tmpl;
+	inst.drawGroup = tmpl.drawGroup;
+	inst.currentFrame = 0;
+	inst.frameTimer = 0;
+	inst.elapsedFrames = 0;
+	inst.lifetimeFrames = resolvedLifetime;
+
+	inst.x = Interp::Constant(x);
+	inst.y = Interp::Constant(y);
+	inst.scale.Reset(tmpl.scaleFrom, tmpl.scaleTo, resolvedLifetime);
+	inst.alpha.Reset(tmpl.alphaFrom, tmpl.alphaTo, resolvedLifetime);
+
+	++activeCount;
+	return true;
+}
+
+void EffectManager::update(std::int64_t /*frame*/) {
+	int live = 0;
+	for (int i = 0; i < kPoolCapacity; ++i) {
+		EffectInstance& inst = slots[i];
+		if (!inst.active || inst.tmpl == nullptr) continue;
+
+		const EffectTemplate& tmpl = *inst.tmpl;
+		inst.x.Advance();
+		inst.y.Advance();
+		inst.scale.Advance();
+		inst.alpha.Advance();
+		++inst.elapsedFrames;
+
+		if (tmpl.frameInterval > 0) {
+			++inst.frameTimer;
+			if (inst.frameTimer >= tmpl.frameInterval) {
+				inst.frameTimer = 0;
+				++inst.currentFrame;
+				if (inst.currentFrame >= tmpl.frameCount) {
+					inst.currentFrame = tmpl.loop ? 0 : (std::max)(0, tmpl.frameCount - 1);
+				}
+			}
+		}
+
+		if (!tmpl.loop && inst.lifetimeFrames > 0 && inst.elapsedFrames >= inst.lifetimeFrames) {
+			inst.active = false;
+			continue;
+		}
+		++live;
+	}
+	activeCount = live;
+}
+
+void EffectManager::drawGroup(int group) const {
+	if (GetImageHDC(NULL) == nullptr) return;
+
+	for (int i = 0; i < kPoolCapacity; ++i) {
+		const EffectInstance& inst = slots[i];
+		if (!inst.active || inst.drawGroup != group || inst.tmpl == nullptr) continue;
+
+		const EffectTemplate& tmpl = *inst.tmpl;
+		if (tmpl.sheet == nullptr || tmpl.sheet->getwidth() <= 0) continue;
+
+		int sx = tmpl.srcX + inst.currentFrame * tmpl.frameStrideX;
+		int sy = tmpl.srcY;
+		if (tmpl.frameOffsetCount > 0) {
+			const int fIdx = (std::min)(inst.currentFrame, tmpl.frameOffsetCount - 1);
+			sx = tmpl.frameOffsets[fIdx].x;
+			sy = tmpl.frameOffsets[fIdx].y;
+		}
+
+		const float sc = inst.scale.Value();
+		const int dstW = (std::max)(1, static_cast<int>(tmpl.srcW * sc));
+		const int dstH = (std::max)(1, static_cast<int>(tmpl.srcH * sc));
+		const int drawX = static_cast<int>(inst.x.Value() - dstW * 0.5f);
+		const int drawY = static_cast<int>(inst.y.Value() - dstH * 0.5f);
+		const BYTE alphaByte = clampAlphaByte(inst.alpha.Value());
+
+		putimagePNG(drawX, drawY, tmpl.srcW, tmpl.srcH, tmpl.sheet, sx, sy, dstW, dstH, alphaByte);
+	}
+}
+
+void EffectManager::draw() const {
+	for (int group = 0; group < EFFECT_GROUP_COUNT; ++group) {
+		drawGroup(group);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Spellcard
+// ---------------------------------------------------------------------------
+
+void Spellcard::PortraitAnim::Reset() {
+	active = false;
+	img = nullptr;
+	imgW = 0;
+	imgH = 0;
+	stage = 0;
+	stage0Frames = 0;
+	stage1Frames = 0;
+	stage2Frames = 0;
+	x = Interp::Constant(0.0f);
+	y = Interp::Constant(0.0f);
+	alpha = Interp::Constant(0.0f);
+}
+
+void Spellcard::PortraitAnim::Start(IMAGE* image, int fallbackW, int fallbackH, int durationFrames) {
+	const int total = (std::max)(3, durationFrames);
+	stage0Frames = (std::max)(1, total / 5);
+	stage2Frames = (std::max)(1, total / 5);
+	stage1Frames = (std::max)(1, total - stage0Frames - stage2Frames);
+
+	img = image;
+	imgW = (img != nullptr && img->getwidth() > 0) ? img->getwidth() : fallbackW;
+	imgH = (img != nullptr && img->getheight() > 0) ? img->getheight() : fallbackH;
+
+	const float startX = static_cast<float>(LeftEdge - imgW);
+	const float centerX = static_cast<float>(LeftEdge) + WIDTH * 0.5f - imgW * 0.5f;
+	x.Reset(startX, centerX, stage0Frames);
+	y = Interp::Constant(static_cast<float>(TopEdge));
+	alpha.Reset(0.0f, 255.0f, stage0Frames);
+	stage = 0;
+	active = true;
+}
+
+void Spellcard::PortraitAnim::Update() {
+	if (!active) return;
+
+	x.Advance();
+	y.Advance();
+	alpha.Advance();
+
+	if (!x.Active()) {
+		if (stage == 0) {
+			stage = 1;
+			const float centerX = x.to;
+			x.Reset(centerX, centerX + 20.0f, stage1Frames);
+			alpha = Interp::Constant(255.0f);
+		}
+		else if (stage == 1) {
+			stage = 2;
+			const float endX = static_cast<float>(LeftEdge + WIDTH);
+			x.Reset(x.to, endX, stage2Frames);
+			alpha.Reset(255.0f, 0.0f, stage2Frames);
+		}
+		else {
+			active = false;
+		}
+	}
+}
+
+void Spellcard::init() {
+	if (loaded) return;
 	loadimage(&imgReimuSpell, L"resource/other/ReimuSpell.png");
 	loadimage(&imgSanaeSpell, L"resource/other/sanaeSpell.png");
 	loadimage(&imgSpellName, L"resource/text/spellcardAttack.png");
-	loadimage(&imgBarrage, L"resource/barrage/bullet_create.png");
 	loadimage(&imgRibbon, L"resource/other/etama3.png");
 	loaded = true;
 }
 
-void EffectManager::spawn(EffectType type, float x, float y, bool isPlayer) {
-	// 清弹和弹幕生成特效是高频对象；超出预算时直接抽样丢弃，不能拖慢主循环。
-	if ((type == EffectType::CREATE_BARRAGE && activeCreateEffects >= kMaxCreateEffects) ||
-		(type == EffectType::CLEAR_SMALL && activeClearEffects >= kMaxClearEffects) ||
-		((type == EffectType::CREATE_BARRAGE || type == EffectType::CLEAR_SMALL) && effects.size() >= kMaxTransientEffects)) {
-		return;
-	}
-
-	EffectInstance eff;
-	eff.type = type;
-	eff.x = x; eff.y = y;
-	eff.currentFrame = 0;
-	eff.startFrame = -1; // 哨兵值：首次 update() 时再锚定为真实帧号
-	eff.lastFrame = -1;
-	eff.active = true;
-	eff.isPlayer = isPlayer;
-
-	switch (type) {
-	case EffectType::EXPLOSION:
-		eff.imgPtr = &imgDeadCircle;
-		eff.totalFrames = FramesFromMs(300); // 动画持续帧数 (约300ms)
-		eff.frameInterval = 0;
-		// (x=0,y=64,width=64,height=64)
-		eff.srcX = 64; eff.srcY = 0; eff.srcW = 64; eff.srcH = 64;
-		break;
-
-	case EffectType::CLEAR_SMALL:
-		eff.imgPtr = &imgClear;
-		eff.totalFrames = 3;
-		eff.frameInterval = IntervalFramesFromMs(50); // 每帧 50ms
-		// (65,224), (97,224), (158,224)
-		eff.srcW = 30; eff.srcH = 30;
-		eff.frameOffsets = { {65, 224}, {97, 224}, {158, 224} };
-		eff.x -= 15; eff.y -= 15;
-		break;
-
-	case EffectType::SPELL_CUTIN:
-		eff.imgPtr = isPlayer ? &imgReimuSpell : &imgSanaeSpell;
-		eff.totalFrames = FramesFromMs(1500); // 持续 1500ms
-		eff.frameInterval = 0;
-		eff.srcX = 0; eff.srcY = 0;
-		eff.srcW = eff.imgPtr->getwidth();
-		eff.srcH = eff.imgPtr->getheight();
-		eff.y = TopEdge;
-		break;
-	case EffectType::SPELL_NAME:
-		eff.imgPtr = &imgSpellName;
-		eff.isPersistent = true; 
-		eff.srcW = imgSpellName.getwidth();
-		eff.srcH = imgSpellName.getheight();
-		eff.scale = 5.0f; 
-		// 初始位置设定在右下角
-		eff.x = (float)(LeftEdge + WIDTH - 150);
-		eff.y = (float)(TopEdge + HEIGHT - 100);
-		break;
-	case EffectType::CREATE_BARRAGE:
-		eff.imgPtr = &imgBarrage;
-		eff.totalFrames = 5;
-		eff.frameInterval = IntervalFramesFromMs(30);
-		eff.srcX = 0; eff.srcY = 0; eff.srcW = 32; eff.srcH = 32;
-		break;
-	}
-	effects.push_back(eff);
-	if (type == EffectType::CREATE_BARRAGE) ++activeCreateEffects;
-	if (type == EffectType::CLEAR_SMALL) ++activeClearEffects;
+void Spellcard::Reset() {
+	active = false;
+	spellId = -1;
+	name.clear();
+	totalFrames = 0;
+	remainingFrames = 0;
+	baseBonus = 100000;
+	currentBonus = 0;
+	lastAwardedBonus = 0;
+	bonusFailed = false;
+	ribbonElapsed = 0;
+	bossPortrait.Reset();
+	playerPortrait.Reset();
+	nameStage = 0;
+	nameX = Interp::Constant(0.0f);
+	nameY = Interp::Constant(0.0f);
+	nameScale = Interp::Constant(1.0f);
+	nameAlpha = Interp::Constant(0.0f);
 }
 
-void EffectManager::update(std::int64_t frame) {
-	for (auto it = effects.begin(); it != effects.end(); ) {
-		if (!it->active) {
-			if (it->type == EffectType::CREATE_BARRAGE) --activeCreateEffects;
-			if (it->type == EffectType::CLEAR_SMALL) --activeClearEffects;
-			it = effects.erase(it); continue;
-		}
+void Spellcard::SetBonusCallback(std::function<void(int)> cb) {
+	onBonusAwarded = std::move(cb);
+}
 
-		// 首次看到该特效时锚定起始帧（与 bornFrame 哨兵模式一致）。
-		if (it->startFrame < 0) {
-			it->startFrame = frame;
-			it->lastFrame = frame;
-		}
-		std::int64_t elapsed = frame - it->startFrame;
+void Spellcard::Start(int id, const std::wstring& spellName, int durationFrames, int bonus) {
+	active = true;
+	spellId = id;
+	name = spellName;
+	totalFrames = (std::max)(1, durationFrames);
+	remainingFrames = totalFrames;
+	baseBonus = (std::max)(0, bonus);
+	currentBonus = baseBonus;
+	bonusFailed = false;
+	ribbonElapsed = 0;
 
-		switch (it->type) {
-		case EffectType::EXPLOSION:
-			if (elapsed > it->totalFrames) it->active = false;
-			break;
+	bossPortrait.Start(&imgSanaeSpell, 256, 384, FramesFromMs(1500));
 
-		case EffectType::CLEAR_SMALL:
-			if (frame - it->lastFrame >= it->frameInterval) {
-				it->currentFrame++;
-				it->lastFrame = frame;
-				if (it->currentFrame >= (int)it->totalFrames) it->active = false;
-			}
-			break;
+	nameStage = 0;
+	nameX = Interp::Constant(static_cast<float>(LeftEdge + WIDTH - 150));
+	nameY = Interp::Constant(static_cast<float>(TopEdge + HEIGHT - 100));
+	nameScale.Reset(3.0f, 1.0f, FramesFromMs(300));
+	nameAlpha.Reset(0.0f, 255.0f, FramesFromMs(200));
+}
 
-		case EffectType::SPELL_CUTIN:
-		{
-			if (elapsed > it->totalFrames) it->active = false;
-			float gw = WIDTH;
-			float startX = (float)(LeftEdge - it->srcW);
-			float endX = (float)(LeftEdge + gw);
-			float centerX = LeftEdge + gw / 2 - it->srcW / 2;
-
-			float t = (float)elapsed / (float)it->totalFrames;
-
-			if (t < 0.2f) {
-				// 0~0.2s: 快速进场
-				float subT = t / 0.2f; 
-				float inverseT = 1.0f - subT;
-				it->x = startX + (centerX - startX) * (1.0f - inverseT * inverseT * inverseT);
-			}
-			else if (t < 0.8f) {
-				// 0.2~0.8s: 缓慢移动 
-				float subT = (t - 0.2f) / 0.6f;
-				it->x = centerX + 20.0f * subT;
-			}
-			else {
-				// 0.8~1.0s: 快速离场 
-				float subT = (t - 0.8f) / 0.2f;
-				float currentCenter = centerX + 20.0f;
-				it->x = currentCenter + (endX - currentCenter) * (subT * subT * subT);
-			}
-			break; 
-		}
-		case EffectType::SPELL_NAME:
-		{
-			float t = MsFromFrames(elapsed) / 1000.0f;
-			if (t <= 0.3f) {
-				// 前 0.3s：快速收缩
-				float subT = t / 0.3f;
-				it->scale = 3.0f - (2.0f * subT); 
-			}
-			else if (t <= 1.0f) {
-				// 0.3s~1.0s：从右下移动到右上
-				float subT = (t - 0.3f) / 0.7f;
-				it->scale = 1.0f;
-				float startY = (float)(TopEdge + HEIGHT - 100);
-				float endY = (float)(TopEdge + 50);
-				it->y = startY + (endY - startY) * subT; 
-			}
-			else {
-				// 1s 之后：静止在右上
-				it->scale = 1.0f;
-				it->y = (float)(TopEdge + 50);
-			}
-			break;
-		}
-		case EffectType::CREATE_BARRAGE:
-			if (frame - it->lastFrame >= it->frameInterval) {
-				it->currentFrame++;
-				it->lastFrame = frame;
-				if (it->currentFrame >= (int)it->totalFrames) it->active = false;
-			}
-			break;
-		}
-		++it;
+void Spellcard::StartPlayerCutin() {
+	playerPortrait.Start(&imgReimuSpell, 256, 384, FramesFromMs(1500));
+	if (active) {
+		FailBonus();
 	}
 }
 
-void EffectManager::draw(std::int64_t frame) {
-	for (const auto& eff : effects) {
-		if (!eff.active) continue;
+void Spellcard::FailBonus() {
+	bonusFailed = true;
+	currentBonus = 0;
+}
 
-		std::int64_t elapsed = (eff.startFrame < 0) ? 0 : frame - eff.startFrame;
-
-		if (eff.type == EffectType::EXPLOSION) {
-			// 从小到大缩放动画
-			float progress = (eff.totalFrames > 0) ? (float)elapsed / (float)eff.totalFrames : 1.0f;
-			if (progress > 1.0f) progress = 1.0f;
-
-			// Scale: 0.2 -> 1.5
-			float scale = 0.2f + progress * 2.5f;
-			int drawW = (int)(eff.srcW * scale);
-			int drawH = (int)(eff.srcH * scale);
-			// 保持中心对齐
-			int drawX = (int)(eff.x - drawW / 2);
-			int drawY = (int)(eff.y - drawH / 2);
-			putimagePNG(drawX, drawY, eff.srcW, eff.srcH, eff.imgPtr, eff.srcX, eff.srcY, drawW, drawH);
+int Spellcard::End(bool captured) {
+	int awarded = 0;
+	if (active && captured && !bonusFailed) {
+		awarded = currentBonus;
+		lastAwardedBonus = awarded;
+		if (onBonusAwarded && awarded > 0) {
+			onBonusAwarded(awarded);
 		}
-		else if (eff.type == EffectType::CLEAR_SMALL) {
-			POINT p = eff.frameOffsets[eff.currentFrame];
-			putimagePNG((int)eff.x, (int)eff.y, eff.srcW, eff.srcH, eff.imgPtr, p.x, p.y, eff.srcW, eff.srcH);
-		}
-		else if (eff.type == EffectType::SPELL_CUTIN) {
-			drawSpellRibbons(elapsed);
-			putimagePNG((int)eff.x, (int)eff.y, eff.srcW, eff.srcH, eff.imgPtr, eff.srcX, eff.srcY, eff.srcW, eff.srcH);
-		}
-		else if (eff.type == EffectType::SPELL_NAME) {
-			int drawW = (int)(eff.srcW * eff.scale * 2);
-			int drawH = (int)(eff.srcH * eff.scale * 2);
-			putimagePNG((int)eff.x - drawW / 2, (int)eff.y - drawH / 2,
-				eff.srcW, eff.srcH, eff.imgPtr, 0, 0, drawW, drawH);
-		}
-		else if (eff.type == EffectType::CREATE_BARRAGE) {
-			int currentSrcX = eff.srcX + (eff.currentFrame * eff.srcW);
-			float progress = (float)eff.currentFrame / std::max(1, eff.totalFrames - 1);
+	}
+	active = false;
+	remainingFrames = 0;
+	currentBonus = 0;
+	return awarded;
+}
 
-			float startScale = 0.5f; 
-			float endScale = 2.0f;  
+void Spellcard::update() {
+	bossPortrait.Update();
+	playerPortrait.Update();
+	if (bossPortrait.active || playerPortrait.active) {
+		++ribbonElapsed;
+	}
 
-			// 线性插值计算当前比例
-			float currentScale = startScale + (endScale - startScale) * progress;
+	if (!active) return;
 
-			// 根据比例计算最终绘制在屏幕上的宽高
-			int dstW = (int)(eff.srcW * currentScale);
-			int dstH = (int)(eff.srcH * currentScale);
+	if (remainingFrames > 0) {
+		--remainingFrames;
+	}
+	if (bonusFailed) {
+		currentBonus = 0;
+	}
+	else {
+		currentBonus = static_cast<int>((static_cast<std::int64_t>(baseBonus) * remainingFrames) / totalFrames);
+	}
 
-			putimagePNG((int)(eff.x - dstW / 2), (int)(eff.y - dstH / 2), eff.srcW, eff.srcH,
-				eff.imgPtr,0, 0, dstW, dstH);
-		}
+	nameX.Advance();
+	nameY.Advance();
+	nameScale.Advance();
+	nameAlpha.Advance();
+
+	if (nameStage == 0 && !nameScale.Active()) {
+		nameStage = 1;
+		nameY.Reset(
+			static_cast<float>(TopEdge + HEIGHT - 100),
+			static_cast<float>(TopEdge + 50),
+			FramesFromMs(700));
+	}
+	else if (nameStage == 1 && !nameY.Active()) {
+		nameStage = 2;
 	}
 }
 
-void EffectManager::clearSpellName() {
-	for (auto& eff : effects) {
-		if (eff.type == EffectType::SPELL_NAME) {
-			eff.active = false;
-		}
-	}
-}
+void Spellcard::drawSpellRibbons() const {
+	const int imgW = imgRibbon.getwidth();
+	const int imgH = 15;
+	if (imgW <= 0) return;
 
-void EffectManager::drawSpellRibbons(std::int64_t elapsedFrames) {
-	// speed 常量按毫秒校准，这里换算回毫秒等效值以保持原有滚动速度。
-	long elapsed = MsFromFrames(elapsedFrames);
-	int imgW = imgRibbon.getwidth();
-	int imgH = 15;
-	if (imgW <= 0) return; // 防止除以0
-
-	int gapX = 200;
-	int cycleW = imgW + gapX;
-	int count = 12;      // 数量
-	int spacing = HEIGHT / (count + 1);
+	const long elapsedMs = MsFromFrames(ribbonElapsed);
+	const int gapX = 200;
+	const int cycleW = imgW + gapX;
+	const int count = 12;
+	const int spacing = HEIGHT / (count + 1);
 
 	for (int i = 0; i < count; ++i) {
-		float y = (float)(spacing * (i + 1));
-
-		// 方向交替：偶数行向右(1)，奇数行向左(-1)
-		int dir = (i % 2 == 0) ? 1 : -1;
-		float speed = 0.5f;
-		// 计算当前总位移
-		float totalMove = elapsed * speed * dir;
-		// 使用 fmod 对位移取模，确保 startX 永远在 [-imgW, 0] 之间循环
-		float startX = fmod(totalMove, (float)cycleW);
+		const float y = static_cast<float>(spacing * (i + 1));
+		const int dir = (i % 2 == 0) ? 1 : -1;
+		const float speed = 0.5f;
+		const float totalMove = elapsedMs * speed * dir;
+		float startX = std::fmod(totalMove, static_cast<float>(cycleW));
 		while (startX > -cycleW) {
 			startX -= cycleW;
 		}
-		// 如果是向右滚动，取模后需要向左平移一个单位以填满左侧边缘
 		while (startX > -imgW) {
 			startX -= imgW;
 		}
-		// 从左侧起始点开始，一张接一张画，直到填满屏幕宽度
 		for (float x = startX; x < WIDTH; x += cycleW) {
-			// y - imgH / 2 是为了让带子中心对齐 y 坐标
-			putimagePNG((int)x, (int)y - imgH / 2, imgW, imgH, &imgRibbon, 0, 97, imgW * 2, imgH * 2);
+			putimagePNG(static_cast<int>(x), static_cast<int>(y) - imgH / 2,
+				imgW, imgH, const_cast<IMAGE*>(&imgRibbon), 0, 97, imgW * 2, imgH * 2);
 		}
 	}
+}
+
+void Spellcard::draw() const {
+	if (GetImageHDC(NULL) == nullptr) return;
+
+	if (bossPortrait.active || playerPortrait.active) {
+		drawSpellRibbons();
+	}
+
+	if (bossPortrait.active && bossPortrait.img != nullptr && bossPortrait.img->getwidth() > 0) {
+		putimagePNG(
+			static_cast<int>(bossPortrait.x.Value()),
+			static_cast<int>(bossPortrait.y.Value()),
+			bossPortrait.imgW, bossPortrait.imgH,
+			bossPortrait.img, 0, 0, bossPortrait.imgW, bossPortrait.imgH,
+			clampAlphaByte(bossPortrait.alpha.Value()));
+	}
+
+	if (playerPortrait.active && playerPortrait.img != nullptr && playerPortrait.img->getwidth() > 0) {
+		putimagePNG(
+			static_cast<int>(playerPortrait.x.Value()),
+			static_cast<int>(playerPortrait.y.Value()),
+			playerPortrait.imgW, playerPortrait.imgH,
+			playerPortrait.img, 0, 0, playerPortrait.imgW, playerPortrait.imgH,
+			clampAlphaByte(playerPortrait.alpha.Value()));
+	}
+
+	if (!active) return;
+
+	const float cx = nameX.Value();
+	const float cy = nameY.Value();
+	const float sc = nameScale.Value();
+	if (imgSpellName.getwidth() > 0) {
+		const int srcW = imgSpellName.getwidth();
+		const int srcH = imgSpellName.getheight();
+		const int drawW = (std::max)(1, static_cast<int>(srcW * sc * 2.0f));
+		const int drawH = (std::max)(1, static_cast<int>(srcH * sc * 2.0f));
+		putimagePNG(
+			static_cast<int>(cx - drawW * 0.5f),
+			static_cast<int>(cy - drawH * 0.5f),
+			srcW, srcH, const_cast<IMAGE*>(&imgSpellName), 0, 0, drawW, drawH,
+			clampAlphaByte(nameAlpha.Value()));
+	}
+
+	if (nameStage >= 1) {
+		setbkmode(TRANSPARENT);
+		if (!name.empty()) {
+			settextstyle(20, 0, L"微软雅黑", 0, 0, FW_BOLD, false, false, false);
+			settextcolor(WHITE);
+			const int tw = textwidth(name.c_str());
+			outtextxy(LeftEdge + WIDTH - tw - 20, static_cast<int>(cy) + 22, name.c_str());
+		}
+
+		wchar_t bonusBuf[48];
+		if (bonusFailed) {
+			swprintf_s(bonusBuf, L"Bonus: Failed");
+			settextcolor(RGB(220, 120, 120));
+		}
+		else {
+			swprintf_s(bonusBuf, L"Bonus: %d", currentBonus);
+			settextcolor(YELLOW);
+		}
+		settextstyle(16, 0, L"Arial", 0, 0, FW_BOLD, false, false, false);
+		const int bw = textwidth(bonusBuf);
+		outtextxy(LeftEdge + WIDTH - bw - 20, static_cast<int>(cy) + 46, bonusBuf);
+		settextcolor(WHITE);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// ScreenEffect
+// ---------------------------------------------------------------------------
+
+ScreenEffectEntry* ScreenEffect::allocSlot(ScreenEffectKind kind) {
+	for (int i = 0; i < kMaxEntries; ++i) {
+		if (entries[i].kind == kind && entries[i].remainingFrames > 0) {
+			return &entries[i];
+		}
+	}
+	for (int i = 0; i < kMaxEntries; ++i) {
+		if (entries[i].kind == ScreenEffectKind::None || entries[i].remainingFrames <= 0) {
+			return &entries[i];
+		}
+	}
+	return &entries[0];
+}
+
+float ScreenEffect::nextSignedUnit() {
+	rngState = rngState * 1664525u + 1013904223u;
+	const float unit = static_cast<float>((rngState >> 8) & 0xFFFFu) / 65535.0f;
+	return unit * 2.0f - 1.0f;
+}
+
+void ScreenEffect::StartFade(int durationFrames, float fromAlpha, float toAlpha) {
+	if (durationFrames <= 0) return;
+	ScreenEffectEntry* slot = allocSlot(ScreenEffectKind::Fade);
+	slot->kind = ScreenEffectKind::Fade;
+	slot->totalFrames = durationFrames;
+	slot->remainingFrames = durationFrames;
+	slot->param0 = fromAlpha;
+	slot->param1 = toAlpha;
+}
+
+void ScreenEffect::StartShake(int durationFrames, float startAmplitude, float endAmplitude) {
+	if (durationFrames <= 0) return;
+	ScreenEffectEntry* slot = allocSlot(ScreenEffectKind::Shake);
+	slot->kind = ScreenEffectKind::Shake;
+	slot->totalFrames = durationFrames;
+	slot->remainingFrames = durationFrames;
+	slot->param0 = startAmplitude;
+	slot->param1 = endAmplitude;
+}
+
+void ScreenEffect::StartFlash(int durationFrames, float peakAlpha) {
+	if (durationFrames <= 0) return;
+	ScreenEffectEntry* slot = allocSlot(ScreenEffectKind::Flash);
+	slot->kind = ScreenEffectKind::Flash;
+	slot->totalFrames = durationFrames;
+	slot->remainingFrames = durationFrames;
+	slot->param0 = peakAlpha;
+	slot->param1 = 0.0f;
+}
+
+void ScreenEffect::Clear() {
+	for (int i = 0; i < kMaxEntries; ++i) {
+		entries[i] = {};
+	}
+	shakeOffsetX = 0;
+	shakeOffsetY = 0;
+	fadeAlpha = 0.0f;
+	flashAlpha = 0.0f;
+}
+
+void ScreenEffect::update() {
+	shakeOffsetX = 0;
+	shakeOffsetY = 0;
+	fadeAlpha = 0.0f;
+	flashAlpha = 0.0f;
+
+	for (int i = 0; i < kMaxEntries; ++i) {
+		ScreenEffectEntry& e = entries[i];
+		if (e.kind == ScreenEffectKind::None || e.remainingFrames <= 0) {
+			e.kind = ScreenEffectKind::None;
+			continue;
+		}
+
+		const int total = (std::max)(1, e.totalFrames);
+		const int elapsed = total - e.remainingFrames;
+		const float t = static_cast<float>(elapsed) / static_cast<float>(total);
+
+		if (e.kind == ScreenEffectKind::Fade) {
+			const float a = e.param0 + (e.param1 - e.param0) * t;
+			fadeAlpha = (std::max)(fadeAlpha, a);
+		}
+		else if (e.kind == ScreenEffectKind::Flash) {
+			const float a = e.param0 * (1.0f - t);
+			flashAlpha = (std::max)(flashAlpha, a);
+		}
+		else if (e.kind == ScreenEffectKind::Shake) {
+			const float amp = e.param0 + (e.param1 - e.param0) * t;
+			shakeOffsetX += static_cast<int>(std::round(nextSignedUnit() * amp));
+			shakeOffsetY += static_cast<int>(std::round(nextSignedUnit() * amp));
+		}
+
+		--e.remainingFrames;
+		if (e.remainingFrames <= 0) {
+			e.kind = ScreenEffectKind::None;
+		}
+	}
+}
+
+void ScreenEffect::DrawOverlays() const {
+	if (GetImageHDC(NULL) == nullptr) return;
+	if (fadeAlpha > 0.0f) {
+		drawSolidFullscreenOverlay(BLACK, clampAlphaByte(fadeAlpha));
+	}
+	if (flashAlpha > 0.0f) {
+		drawSolidFullscreenOverlay(WHITE, clampAlphaByte(flashAlpha));
+	}
+}
+
+bool ScreenEffect::HasActiveEffects() const {
+	for (int i = 0; i < kMaxEntries; ++i) {
+		if (entries[i].kind != ScreenEffectKind::None && entries[i].remainingFrames > 0) {
+			return true;
+		}
+	}
+	return false;
 }

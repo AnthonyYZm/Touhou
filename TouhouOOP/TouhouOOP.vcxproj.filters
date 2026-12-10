@@ -66,6 +66,9 @@
     <ClCompile Include="RLTrainingServer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="StageConfig.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Role.h">
@@ -126,6 +129,9 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="RLTrainingServer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="StageConfig.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>

@@ -59,6 +59,9 @@ Enemy::Enemy(float _x, float _y, int _hp) : Role(_x, _y, _hp) {
 	moveCount = 0;
 	motionState = MotionState::ENTERING;
 	motionSegment = 0;
+	bossSlot = -1;
+	exitingFrames = 0;
+	strategyVersion = 0;
 	spellAngle = 0.0f;
     if (imgSpellCircle.getwidth() == 0) {
         IMAGE tempImg;
@@ -72,10 +75,11 @@ Enemy::Enemy(float _x, float _y, int _hp) : Role(_x, _y, _hp) {
 Enemy::~Enemy() = default;
 
 void Enemy::configureBossPhases(std::vector<BossPhase> phases,
-	std::function<void(float, float, int)> onPhaseEvent) {
+	std::function<void(float, float, int)> onPhaseEvent,
+	Spellcard* spellcard) {
 	type = eType::boss;
 	frame = 5;
-	bossController = std::make_unique<BossController>(std::move(phases), std::move(onPhaseEvent));
+	bossController = std::make_unique<BossController>(std::move(phases), std::move(onPhaseEvent), spellcard);
 }
 
 bool Enemy::isSpellCardState() const {
@@ -92,6 +96,14 @@ int Enemy::getPhaseMaxHp() const {
 
 int Enemy::getPhaseTimeLeft() const {
 	return bossController ? bossController->getPhaseTimeLeft() : 0;
+}
+
+int Enemy::getPhaseTimeLeftFrames() const {
+	return bossController ? bossController->getPhaseTimeLeftFrames() : 0;
+}
+
+int Enemy::getCurrentPhaseIndex() const {
+	return bossController ? bossController->getCurrentPhaseIndex() : -1;
 }
 
 void Enemy::draw() {

@@ -147,6 +147,7 @@
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="RLState.cpp" />
     <ClCompile Include="RLTrainingServer.cpp" />
+    <ClCompile Include="StageConfig.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Audio.h" />
@@ -159,6 +160,7 @@
     <ClInclude Include="EnemyManager.h" />
     <ClInclude Include="FrameClock.h" />
     <ClInclude Include="Game.h" />
+    <ClInclude Include="StageConfig.h" />
     <ClInclude Include="StageTimeline.h" />
     <ClInclude Include="Hero.h" />
     <ClInclude Include="Item.h" />

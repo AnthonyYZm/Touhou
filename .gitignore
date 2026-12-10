@@ -32,4 +32,7 @@ Release/
 *.sdf
 *.cache
 *.ilk
+*.pdf
+*.docx
+*.md
 /~$对齐方案_th08.docx
