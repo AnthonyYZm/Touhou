@@ -1,452 +1,329 @@
-# 东方Project - 弹幕射击游戏与AI自动控制避障算法
+# TouhouOOP — 东方Project风格弹幕射击游戏与 AI / RL 控制框架
 
-[![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)](https://github.com/yourusername/TouhouOOP)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows-lightgrey.svg)](https://www.microsoft.com/windows)
 [![C++](https://img.shields.io/badge/C++-17-00599C.svg?logo=c%2B%2B)](https://isocpp.org/)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-一款基于 C++ 和 EasyX 图形库开发的东方Project风格弹幕射击游戏（STG），支持普通游戏模式和 AI 演示模式。
+一款基于 **C++17** 与 **EasyX** 图形库开发的东方 Project 风格弹幕射击游戏（STG），在保留面向对象结构的同时吸收东方永夜抄（th08）的核心数据驱动机制，支持 **普通游玩**、**AI 自动避障演示** 与 **Gymnasium 强化学习（PPO）无菌室训练** 三种模式。
 
-->[演示视频](https://www.bilibili.com/video/BV19pZ9BJEii/?share_source=copy_web&vd_source=74410e72b595e63dc542c701a4166982)
-
----
-
-## ✨ 核心功能
-
-- **🎮 双模式**
-  - 普通模式：玩家手动操控自机进行游戏
-  - AI 演示模式：基于 Python + UDP 通信的智能 AI 自动游玩
-
-- **👾 波次敌人系统**
-  - 支持普通敌人、精英敌人（Elf）和 Boss 三种敌人类型
-  - 基于时间轴的波次生成系统（Wave System）
-  - Boss 多阶段战斗机制，每个阶段拥有独立的血量、移动逻辑和弹幕模式
-
-- **🎯 碰撞检测系统**
-  - 圆形碰撞检测算法
-  - 自机判定点（JudgePoint）机制
-
-- **🤖 AI 控制系统**
-  - Python 服务器通过 UDP 接收游戏状态
-  - 混合避障算法：结合 AI 意图和局部斥力场
-  - 实时游戏状态同步（自机、敌人、弹幕位置）
+- 演示视频：[Bilibili 演示视频](https://www.bilibili.com/video/BV19pZ9BJEii/?share_source=copy_web&vd_source=74410e72b595e63dc542c701a4166982)
 
 ---
 
-##  游戏操作
+## 核心特性
+
+- **三种运行模式**
+  - **普通模式（`NORMAL_PLAY`）**：60 FPS 帧驱动战斗流程，包含道中时间轴波次与早苗（Sanae）9 阶段完整 Boss 战（含 5 张符卡）。
+  - **AI 演示模式（`AI_DEMO`）**：通过 UDP 9090 端口与 `ai_server.py` 通信，结合人工势场（APF）斥力与策略意图进行实时自动避障。
+  - **RL 训练模式（`RL_TRAINING`）**：内置无菌室训练环境 `RLEnvironment` + `RLTrainingServer`（UDP 9090），配合 `touhou_env.py` 与 `train_sterile.py` 使用 Stable-Baselines3 PPO 训练躲弹智能体。
+
+- **统一逻辑帧时基（`FrameClock`）**
+  - 战斗层（弹幕轨迹、发射器节拍、Boss 阶段计时、特效插值、自机无敌帧）统一按 `60Hz` 逻辑帧推进，不受系统调度抖动影响，保障回放与 RL 训练序列的确定性。
+
+- **解耦弹幕与轨迹指令机（`BulletProgram` + `Barrage`）**
+  - 将“发射形状（`ShotPattern` / `SpawnDesc`）”与“飞行行为（`BulletProgram` = 定长 8 条 `Xform` 指令程序）”解耦，支持加速、制动刹停、曲线偏转、瞄准快照（`AimAt`）、环绕释放（`Orbit` + `Release`）、正弦墙（`Sine`）、边界反弹/穿屏（`Bounce` / `Wrap`）以及子弹出射（`SpawnChild` + `ChildPattern`）。
+  - 通过 `freeList` 对象池与 `warmPool` 预热复用子弹对象，避免高频堆分配。
+
+- **关卡时间轴与回调式 Boss 阶段（`StageTimeline` + `BossController` + `StageConfig`）**
+  - `StageTimeline` 支持 `SpawnWave`、`RetreatNonBossEnemies`、`WaitForEnemiesClear`、`WaitForBossDefeat`（按槽位等待 Boss）、`PublishEvent` / `WaitForEvent`（4 槽位事件总线）以及 `SuppressSpawns`（Boss 战期间自动抑制普通生成）。
+  - `BossController` 支持最多 4 个阶段内血量阈值回调 `PhaseTrigger`（如 50% 血量追加额外弹幕而不切阶段、不重置血量），Boss 击破后发布事件解除时间轴阻塞。
+  - 全部关卡波次、时间轴事件与 Boss 阶段参数独立收拢在 `StageConfig.h` / `StageConfig.cpp`，无需修改主循环即可调整弹幕和波次。
+
+- **数据表驱动特效与独立演出通道（`EffectManager` + `Spellcard` + `ScreenEffect`）**
+  - **瞬时特效池**：256 槽定长轮转池 + `kEffectTemplates` 纯数据表 + `Interp`（smoothstep）插值 + 3 层绘制分组（敌人下层 / 弹幕下层 / 最上层）。
+  - **符卡演出（`Spellcard`）**：独立管理符卡名称、双方立绘与丝带平滑动画，以及随剩余时间递减的收卡 `Bonus` 计分（中弹或放 Bomb 会判定 `FailBonus`）。
+  - **全屏演出（`ScreenEffect`）**：独立通道提供全屏淡入淡出、短促闪白与确定性 LCG 震屏（仅平移最终输出缓冲，不影响任何碰撞判定坐标）。
+
+- **实时性能监控**
+  - 控制台每 `500ms` 输出一次实时 FPS、CPU 帧工作耗时（均值/峰值）、分阶段耗时（`bg` / `barr` / `enemy` / `fx` / `present`）及实体数量，支持按 `F3` 随时开关。
+
+---
+
+## 按键操作
 
 | 按键 | 功能 |
 | :--- | :--- |
-| **↑ ↓ ← →** | 控制自机移动 |
-| **Z** | 射击 |
-| **X** | 释放符卡 (Bomb) |
-| **Shift** | 低速模式，显示判定点 |
+| **↑ ↓ ← →** | 移动自机 |
+| **左 Shift** | 低速精确移动并显示判定点 |
+| **Z** | 自机射击 |
+| **X** | 释放自机符卡（Bomb） |
+| **F3** | 开关控制台实时帧率与耗时输出 |
+| **TAB（按住）** | 显示敌人中心点与判定圈（调试用） |
+| **ESC** | 在 AI 演示 / RL 训练模式下返回主菜单 |
 
 ---
 
-## 🏗️ 架构概览
+## 系统架构与项目结构
 
-### 系统架构说明
-
-本项目采用经典的游戏循环架构，结合状态机模式管理游戏状态。核心模块包括：
-
-1. **游戏主循环（Game Loop）**：60 FPS 固定帧率，使用高精度计时器和自旋锁保证稳定性
-2. **状态机（State Machine）**：管理主菜单、普通模式、AI 演示模式三种状态
-3. **实体管理系统**：统一管理自机、敌人、子弹、弹幕、道具等游戏对象
-4. **碰撞检测系统**：基于圆形碰撞的高效检测算法
-5. **AI 通信模块**：C++ 游戏端与 Python AI 服务器通过 UDP 实时通信
-
-### 系统架构图
+### 模块关系图
 
 ```mermaid
-graph TB
-    subgraph "游戏主程序 (C++)"
-        Main[Main.cpp<br/>程序入口] --> Game[Game 游戏主类]
-        Game --> StateManager{状态机}
-        
-        StateManager -->|MAIN_MENU| Menu[主菜单界面]
-        StateManager -->|NORMAL_PLAY| NormalMode[普通游戏模式]
-        StateManager -->|AI_DEMO| AIMode[AI演示模式]
-        
-        NormalMode --> GameLoop[游戏循环 60FPS]
-        AIMode --> GameLoop
-        
-        GameLoop --> EntityManager[实体管理器]
-        EntityManager --> Hero[Hero 自机]
-        EntityManager --> EnemyMgr[EnemyManager<br/>敌人管理器]
-        EntityManager --> Bullet[Bullet 子弹系统]
-        EntityManager --> Barrage[Barrage 弹幕系统]
-        EntityManager --> Item[Item 道具系统]
-        
-        EnemyMgr --> Enemy[Enemy 普通敌人]
-        EnemyMgr --> Boss[Boss BOSS敌人]
-        
-        GameLoop --> Collision[碰撞检测系统]
-        GameLoop --> Audio[AudioManager<br/>音频管理器]
-        GameLoop --> Effect[EffectManager<br/>特效管理器]
-        GameLoop --> BG[BackgroundManager<br/>背景管理器]
-        
-        AIMode --> AIController[AIController<br/>AI控制器]
-        AIController -->|UDP Socket| Network[网络通信层]
-    end
-    
-    subgraph "AI服务器 (Python)"
-        Network -.->|游戏状态JSON| AIServer[ai_server.py<br/>Python AI服务器]
-        AIServer -->|AI决策| Strategy[避障算法<br/>路径规划]
-        Strategy -.->|控制指令JSON| Network
-    end
-    
-    subgraph "资源系统"
-        GameLoop --> Resources[资源加载器]
-        Resources --> Images[图像资源<br/>resource/]
-        Resources --> Sounds[音频资源<br/>resource/bgm/]
-    end
-    
-    style Game fill:#4A90E2,stroke:#2E5C8A,stroke-width:3px,color:#fff
-    style AIController fill:#E94B3C,stroke:#A33327,stroke-width:2px,color:#fff
-    style AIServer fill:#50C878,stroke:#2E7D4E,stroke-width:2px,color:#fff
-    style GameLoop fill:#F5A623,stroke:#C17D11,stroke-width:2px,color:#fff
+flowchart TD
+    Main["Main.cpp (程序入口)"] --> Game["Game (60Hz 主循环与模式状态机)"]
+    Game --> Clock["FrameClock.h (统一帧时钟)"]
+    Game --> StageCfg["StageConfig (关卡与 Boss 配置)"]
+    StageCfg --> Timeline["StageTimeline.h (时间轴与 4 槽事件总线)"]
+    Game --> EnemyMgr["EnemyManager (敌人列表 / bosses[4] / EXITING 回收)"]
+    EnemyMgr --> Enemy["Enemy & BossController (MoveStrategy / PhaseTrigger)"]
+    Game --> Barrage["Barrage (对象池 / 调度 / 渲染)"]
+    Barrage --> BulletProg["BulletProgram (ShotPattern / SpawnDesc / Xform[8])"]
+    Game --> Hero["Hero & Bullet (自机控制与射击)"]
+    Game --> Effects["EffectManager (256 槽池 / kEffectTemplates / 3 绘制组)"]
+    Game --> Spell["Spellcard (符卡立绘 / Bonus 计分)"]
+    Game --> Screen["ScreenEffect (震屏 / 淡入淡出 / 闪白)"]
+    Game --> AI["AIController (UDP 9090)"]
+    Game --> RL["RLTrainingServer & RLEnvironment (UDP 9090)"]
+    AI -.->|"状态 / 指令"| AIServer["ai_server.py"]
+    RL -.->|"reset / step"| PyEnv["touhou_env.py & train_sterile.py"]
 ```
 
-### 数据流说明
+### 核心主循环抽象
 
-**普通模式数据流：**
-```
-用户输入 → Hero 移动/射击 → 碰撞检测 → 敌人/弹幕更新 → 渲染输出
+当前游戏的核心主循环与单帧战斗流程（`Game::Touhou` 与 `Game::HandleRound`）可以抽象为如下 C++ 结构：
+
+```cpp
+// 1. 外层 60Hz 主循环（Game::Touhou）
+void MainLoop() {
+    Barr.warmPool(512); // 预热弹幕对象池
+
+    while (IsWindow(hwnd)) {
+        auto frameStart = clock::now();
+        cleardevice();
+
+        switch (currentState) {
+        case GameState::MAIN_MENU:
+            HandleMenuInput();
+            DrawMainMenu();
+            break;
+
+        case GameState::NORMAL_PLAY:
+            BG.update();
+            BG.draw();
+            Effects.drawGroup(EFFECT_GROUP_BELOW_ENEMIES); // 层 0：背景之上、敌人之下
+            HandleRound();                                 // 核心战斗逻辑帧
+            Effects.drawGroup(EFFECT_GROUP_BELOW_BULLETS); // 层 1：敌人之上、弹幕之下
+            Effects.drawGroup(EFFECT_GROUP_TOP);           // 层 2：最上层
+            Spell.draw();                                  // 符卡立绘 / 名称 / Bonus
+            HeroControl();                                 // 自机绘制、移动、Bomb
+            Bullets();                                     // 自机子弹
+            drawUI();                                      // 残机与符卡 UI
+            break;
+
+        case GameState::AI_DEMO:     HandleAIDemo();     break; // 复用 HandleRound() + AI 接管 Hero
+        case GameState::RL_TRAINING: HandleRLTraining(); break; // 由 UDP 外部 step 驱动无菌室环境
+        }
+
+        presentScaled(); // 应用 ScreenEffect 震屏偏移与淡入淡出/闪白，再 FlushBatchDraw
+        ReportFpsEvery500ms();
+        WaitUntilNext60HzTick(frameStart); // Sleep(1) + yield 稳帧 16.67ms
+    }
+}
+
+// 2. 单帧战斗核心（Game::HandleRound）
+void HandleRound() {
+    const int64_t now = worldFrame;
+
+    // [1] 关卡时间轴：按脚本帧推进；遇 WaitForEnemiesClear / WaitForBossDefeat / WaitForEvent
+    //     不满足时原地踏步（冻结脚本帧），worldFrame 仍持续推进
+    stageTimeline.Tick(
+        [&]() { return E.checkEnemyClear(); },
+        [&](int slot) { return E.isBossDefeated(slot); },
+        [&](const StageEvent& ev) { DispatchStageEvent(ev, now); });
+
+    // [2] 发射器调度与弹幕轨迹机
+    StepEnemyBarrageTasks(now);            // 就绪任务展开 ShotPattern -> freeList 对象池
+    Barr.update(now);                      // 推进 Xform[8] -> 收集分裂 -> 组锁定解锁 -> 回收 -> 绘制
+
+    // [3] 敌人与 Boss 阶段机
+    E.pruneDeadEnemies();                  // 清理死敌并注销 bosses[4]，防悬空指针
+    E.moveEnemy(now, stageTimeline.IsSpawnsSuppressed());
+    //   - 到期排程生成（SuppressSpawns / Boss 在场时跳过普通怪）
+    //   - Boss：BossController::update -> 锚定帧 -> 检查最多 4 个 PhaseTrigger 血量阈值
+    //           -> 执行移动策略 -> durationFrames/hp<=0 切换阶段或触发 Defeated 发布事件
+    //   - 普通敌：执行 MoveStrategy；EXITING 持续满 180 帧自动置死
+    E.drawAll();
+    E.outBound();                          // 回收越界或 EXITING 到期的非 Boss 敌人
+
+    // [4] 道具、Bomb、碰撞、Boss HUD、BGM 与演出推进
+    UpdateItems();
+    UpdateSpellCard();
+    CheckCollision();                      // 中弹触发 Spell.FailBonus + 短震屏
+    updateBoss();
+    handleBGM();
+    Effects.update(now);
+    Spell.update();                        // 推进 Interp 立绘/横幅与递减 Bonus
+    Screen.update();                       // 推进震屏/淡入淡出/闪白状态
+
+    ++worldFrame;
+}
 ```
 
-**AI 模式数据流：**
-```
-游戏状态 → UDP发送 → Python AI → 决策计算 → UDP接收 → Hero 自动控制 → 游戏更新
+主循环内部采用 **双时钟设计**：
+- `worldFrame`（`FrameClock` 概念下的逻辑帧）：每帧恒定 `+1`，驱动所有战斗对象（弹幕、发射器、Boss 阶段、特效、无敌时间）。
+- `StageTimeline::frame`：关卡剧本时间，仅在时间轴未被阻塞门拦住时 `+1`，从而把“等待清场 / 等待 Boss 击败 / 等待事件槽同步”与正在运行的战斗世界解耦。
+
+### 核心文件一览
+
+```text
+TouhouOOP/
+├── requirements.txt                # Python RL/AI 依赖 (gymnasium, stable-baselines3, tensorboard, numpy)
+└── TouhouOOP/
+    ├── Main.cpp                    # 程序入口
+    ├── Library.h                   # 窗口/玩法区常量 (750x900 游戏区, 1280x960 窗口) 与基础头文件
+    ├── FrameClock.h                # 逻辑帧时钟 (60Hz) 与毫秒/帧换算辅助函数
+    ├── Role.h                      # Role 基类、BarrageTask 调度状态、Alpha 混合绘制 putimagePNG
+    ├── Game.h / Game.cpp           # 主循环、HandleRound、碰撞检测、HUD、控制台 FPS 监控
+    ├── StageTimeline.h             # 关卡事件时间轴、阻塞等待门与 4 槽位事件总线
+    ├── StageConfig.h / .cpp        # 独立纯 C++ 关卡波次与早苗 Boss 9 阶段配置
+    ├── EnemyManager.h / .cpp       # 敌人波次排程、Boss 槽位 bosses[4]、生成抑制与 EXITING 到期回收
+    ├── Enemy.h / Enemy.cpp         # 敌人实体、策略版本追踪与 BossController 转发
+    ├── Boss.h / Boss.cpp           # BossPhase 阶段定义、最多 4 项血量阈值 PhaseTrigger 与阶段切换
+    ├── Movement.h                  # 敌人移动策略库 (BezierPass, EnterHoldExit, FigureEight, FlowerPath 等)
+    ├── BulletProgram.h / .cpp      # ShotPattern、SpawnDesc 与 8 条定长 Xform 轨迹指令虚拟机
+    ├── Barrage.h / Barrage.cpp     # 弹幕对象池 (freeList)、米弹旋转缓存与组锁定回收
+    ├── Effect.h / Effect.cpp       # kEffectTemplates 数据表、256 特效池、Interp、Spellcard、ScreenEffect
+    ├── Background.h / .cpp         # 普通背景与符卡双层滚动背景
+    ├── Audio.h / Audio.cpp         # BGM 与音效管理
+    ├── Hero.h / Hero.cpp           # 自机移动、判定点、受击无敌与 Bomb 计数
+    ├── Bullet.h / Bullet.cpp       # 自机子弹发射与追踪弹逻辑
+    ├── Item.h / Item.cpp           # 掉落道具与磁吸拾取
+    ├── AIController.h / .cpp       # AI 演示模式网络通信与混合避障控制
+    ├── RLEnvironment.h / .cpp      # 无菌室 RL 环境 (状态观测、动作执行、奖励函数)
+    ├── RLTrainingServer.h / .cpp   # UDP 9090 RL 训练服务端
+    ├── RLstate.h / RLState.cpp     # RL 状态结构与序列化
+    ├── ai_server.py                # AI 演示模式 Python 服务端
+    ├── touhou_env.py               # Gymnasium 环境封装 (TouhouSterileEnv)
+    └── train_sterile.py            # Stable-Baselines3 PPO 训练脚本
 ```
 
 ---
 
-## 🚀 快速开始
+## 快速开始
 
 ### 环境要求
 
-在开始之前，请确保您的开发环境满足以下要求：
+- **操作系统**：Windows 10 / 11
+- **编译环境**：Visual Studio 2022（或更高版本，MSVC 工具集，C++17）
+- **图形库**：[EasyX 图形库](https://easyx.cn/)（需安装对应 Visual Studio 的 `x64` 库）
+- **Python（仅 AI / RL 模式需要）**：Python 3.8+
 
-| 依赖项 | 版本要求 | 说明 |
-|--------|---------|------|
-| **操作系统** | Windows 10/11 | 必须，EasyX 仅支持 Windows |
-| **编译器** | Visual Studio 2019+ | 推荐使用 MSVC 编译器 |
-| **C++ 标准** | C++17 或更高 | 使用了 `std::function`、lambda 等特性 |
-| **EasyX 图形库** | 最新版 | [下载地址](https://easyx.cn/) |
-| **Python** | 3.8+ | 仅 AI 模式需要 |
-| **Python 依赖** | numpy, socket | AI 模式依赖 |
+### 编译项目
 
-### 安装步骤
+使用 Visual Studio 打开 [TouhouOOP.sln](file:///d:/A_college/Project/TouhouOOP/TouhouOOP/TouhouOOP.sln)，选择 **`Debug | x64`** 配置生成，或使用 MSBuild 命令行构建：
 
-#### 1. 克隆项目
-
-```bash
-git clone https://github.com/yourusername/TouhouOOP.git
-cd TouhouOOP
+```powershell
+msbuild TouhouOOP\TouhouOOP.vcxproj /p:Configuration=Debug /p:Platform=x64 /m
 ```
 
-#### 2. 安装 EasyX 图形库
+> 提示：当前工程的 `/utf-8` 编译选项仅在 `Debug|x64` 配置中启用；如需使用 `Release|x64` 编译，请在项目属性 `C/C++ -> 命令行` 中补充 `/utf-8`。
 
-1. 访问 [EasyX 官网](https://easyx.cn/) 下载最新版安装包
-2. 运行安装程序，选择您的 Visual Studio 版本
-3. 安装完成后重启 Visual Studio
+### 运行三种模式
 
-#### 3. 配置项目
-
-1. 使用 Visual Studio 打开 `TouhouOOP.sln` 解决方案文件
-2. 右键点击项目 → 属性 → C/C++ → 语言 → 符合模式：**否**
-3. 确保项目配置为 **x86** 或 **x64**（与 EasyX 安装版本一致）
-4. 检查 `Library.h` 中的路径常量是否正确
-
-#### 4. 编译项目
-
-```bash
-# 在 Visual Studio 中按 Ctrl+Shift+B 编译
-# 或使用命令行（需配置 MSBuild 环境变量）
-msbuild TouhouOOP.sln /p:Configuration=Release /p:Platform=x86
-```
-
-#### 5. 运行游戏
-
-**普通模式：**
-```bash
-# 直接运行编译生成的 exe 文件
-./x64/Release/TouhouOOP.exe
-```
-
-**AI 演示模式：**
-```bash
-# 游戏会自动启动 Python 服务器，无需手动运行
-# 如需手动启动 AI 服务器（调试用）：
-python ai_server.py
-```
+1. **普通游玩**
+   - 直接运行编译生成的 `TouhouOOP\x64\Debug\TouhouOOP.exe`，在主菜单点击 **「普通模式」**。
+2. **AI 演示模式**
+   - 确保 `python` 在系统 `PATH` 中，主菜单点击 **「AI 演示」**，游戏会自动拉起 `ai_server.py` 并通过 UDP `9090` 通信。
+3. **RL 强化学习训练**
+   - 在仓库根目录安装 Python 依赖：
+     ```bash
+     python -m pip install -r requirements.txt
+     ```
+   - 运行游戏并在主菜单点击 **「RL 训练」**（监听 UDP `9090`）。
+   - 在 `TouhouOOP\TouhouOOP\` 目录下启动训练脚本：
+     ```bash
+     python train_sterile.py
+     ```
 
 ---
 
-## ⚙️ 配置说明
+## 扩展与自定义指南
 
-### 游戏配置
+### 1. 修改关卡波次与 Boss 阶段（无需改动主循环）
 
-游戏的核心配置位于 `Library.h` 文件中：
+全部波次与 Boss 配置位于 [StageConfig.cpp](file:///d:/A_college/Project/TouhouOOP/TouhouOOP/StageConfig.cpp)：
 
 ```cpp
-// 游戏区域尺寸
-const int WIDTH = 750;          // 游戏区域宽度
-const int HEIGHT = 900;         // 游戏区域高度
-const int screenWidth = 1280;   // 窗口总宽度
-const int screenHeight = 960;   // 窗口总高度
+// 在 StageConfig.cpp 中新增一组波次
+events.push_back(MakeStageSpawn(
+    /* startTimeMs */ 3000,
+    /* count       */ 6,
+    /* intervalMs  */ 450,
+    /* type        */ eType::normal,
+    /* hp          */ 5,
+    /* startX/Y    */ LeftEdge - 40.0f, TopEdge + 120.0f,
+    Moves::Linear(3.0f, 0.5f),
+    { BarrageTask(BulletPatterns::Aimed(3.2f, 20, 1, BulletStyle::RED_), 1400) }
+));
 
-// 边界定义
-const int LeftEdge = 32;        // 左边界
-const int TopEdge = 30;         // 上边界
-const int Right = LeftEdge + WIDTH;
-const int Bottom = TopEdge + HEIGHT;
-
-// 中心点坐标
-const int CentralX = 375;       // 水平中心
-const int CentralY = 250;       // 垂直中心
+// 为 Boss 阶段添加血量阈值回调（最多 4 个，不切阶段、不重置血量）
+BossPhase p1(600, 30000, Moves::bossEnter(80.0f), false, 1, 2000);
+p1.addTrigger(0.5f, [](Enemy& boss) {
+    boss.AddTask(BarrageTask(BulletPatterns::Ring(2.6f, 0, 16, BulletStyle::RED_), 2200));
+});
 ```
 
-### 环境变量配置（可选）
+### 2. 新增弹幕轨迹
 
-项目根目录下的 `.env` 文件用于配置可选参数：
-
-```bash
-# AI 服务器配置
-AI_SERVER_PORT=9090           # UDP 监听端口
-AI_UPDATE_INTERVAL=10         # AI 状态更新间隔（帧数）
-
-# 调试选项
-DEBUG_MODE=0                  # 是否开启调试模式（显示碰撞圈）
-SHOW_FPS=1                    # 是否显示 FPS
-```
-
-**重要提示：**
-- `.env` 文件不会被上传到 Git 仓库
-- 请手动创建 `.env` 文件并添加您自己的 API 密钥
-- 需要 ‘python-dotenv’库
-- 示例配置：
-  ```bash
-  # 在项目根目录创建 .env 文件
-  API_KEY=your_api_key_here
-  API_ENDPOINT=https://your-api-endpoint.com
-  ```
-
-### AI 自动避障：斥力场算法详解
-
-#### 算法原理
-
-本项目的 AI 自动避障基于经典的 **人工势场法（Artificial Potential Field, APF）** 中的斥力场（Repulsive Field）思想，并结合 AI 决策意图形成 **混合避障算法**。其核心理念是：
-
-> 将每一颗敌方弹幕视为一个"带电粒子"，对自机产生排斥力；自机所受合力方向即为最终的移动方向。
-
-#### 数学模型
-
-对于自机位置 `P_hero = (x_h, y_h)` 与第 `i` 颗弹幕位置 `P_i = (x_i, y_i)`，定义：
-
-**1. 距离向量：**
-```
-d_i = P_hero - P_i
-|d_i| = sqrt((x_h - x_i)² + (y_h - y_i)²)
-```
-
-**2. 单颗弹幕的斥力（仅在安全半径内生效）：**
-```
-        ┌  k * (1/|d_i| - 1/safeRadius) * (d_i / |d_i|²),   |d_i| ≤ safeRadius
-F_i =  ┤
-        └  0,                                                |d_i| > safeRadius
-```
-
-其中：
-- `k`：斥力系数（强度），距离越近斥力呈 **平方反比** 急剧增大
-- `safeRadius`：安全半径，超出此范围的弹幕被忽略，提升计算效率
-- 方向：从弹幕指向自机（即"推开"自机）
-
-**3. 局部斥力场合力（所有弹幕的矢量叠加）：**
-```
-F_repulsion = Σ F_i  (i = 1, 2, ..., N)
-```
-
-**4. AI 意图向量（来自策略层，例如收集道具、追击 Boss、移动到安全区）：**
-```
-F_intent = (intent_x, intent_y)   // 单位化方向向量
-```
-
-**5. 最终移动方向（加权融合）：**
-```
-F_final = repulsionWeight * normalize(F_repulsion) + intentWeight * F_intent
-```
-
-将 `F_final` 离散化为上下左右四个方向键的输入，即可驱动自机自动躲避。
-
-#### 算法流程
-
-```mermaid
-graph LR
-    A[接收游戏状态] --> B[筛选 safeRadius 内的弹幕]
-    B --> C[逐弹幕计算斥力 F_i]
-    C --> D[矢量叠加得到 F_repulsion]
-    D --> E[归一化并加权]
-    E --> F[融合 AI 意图 F_intent]
-    F --> G[输出移动方向]
-    G --> H[UDP 发送控制指令]
-```
-
-#### 算法优势与局限
-
-**✅ 优势：**
-- **计算高效**：O(N) 复杂度，适合实时弹幕游戏
-- **平滑响应**：斥力随距离连续变化，避障动作自然流畅
-- **可解释性强**：参数物理意义明确，便于调试
-
-**⚠️ 局限：**
-- **局部最小值问题**：当弹幕从多个方向同时夹击时，合力可能为零导致"卡死"
-- **解决方案**：引入随机扰动 / 历史方向惯性 / 全局路径规划（项目中通过 `intentWeight` 注入策略意图来缓解）
-
-#### 参数调整
-
-在 `Game.cpp` 的 `InitAIDemo()` 方法中可调整 AI 行为：
+无需新建派生类或改动 `switch`，直接在 [BulletProgram.h](file:///d:/A_college/Project/TouhouOOP/TouhouOOP/BulletProgram.h) / [BulletProgram.cpp](file:///d:/A_college/Project/TouhouOOP/TouhouOOP/BulletProgram.cpp) 中用 `SpawnDesc` 组合最多 8 条 `Xform` 指令即可（例如：直线飞 40 帧 -> 刹停 30 帧 -> 朝自机快照转向 -> 加速 -> 60 帧后分裂）：
 
 ```cpp
-// 设置避障参数
-aiController->SetAvoidanceParams(
-    80.0f,   // safeRadius: 危险半径（像素），弹幕进入此范围触发避障
-    0.8f,    // repulsionWeight: 斥力权重（0.0-1.0），越大越倾向于躲避
-    0.2f     // intentWeight: 意图权重（0.0-1.0），越大越倾向于进攻
-);
+SpawnDesc d;
+d.style = BulletStyle::BLUE_;
+d.speed = 3.0f;
+d.count = 12;
+d.aim = AimMode::Circle;
+d.program = {
+    Xform::Wait(40),
+    Xform::Hold(30),
+    Xform::AimAt(),
+    Xform::SetSpeed(4.5f),
+    Xform::Wait(60),
+    Xform::SpawnChild(BulletStyle::RED_, 8, 2.5f),
+    Xform::ChildPattern(AimMode::Circle),
+    Xform::Despawn()
+};
 ```
 
-**参数说明：**
-- `safeRadius`：弹幕距离自机多少像素时开始计算斥力。值越大反应越早，但可能过度保守
-- `repulsionWeight`：避障优先级，建议 0.7-0.9（过低会撞弹，过高会过于保守）
-- `intentWeight`：进攻优先级，建议 0.1-0.3（与 repulsionWeight 之和应接近 1.0）
+### 3. 新增瞬时特效
 
-### 关卡配置
+1. 在 [Effect.h](file:///d:/A_college/Project/TouhouOOP/TouhouOOP/Effect.h) 的 `EffectId` 枚举中增加新 ID（放在 `Count` 之前）。
+2. 在 [Effect.cpp](file:///d:/A_college/Project/TouhouOOP/TouhouOOP/Effect.cpp) 的 `kEffectTemplates` 数据表中补充一行模板参数（图集、源矩形、帧数、帧间隔、绘制分组 `drawGroup`、缩放与透明度插值范围），无需修改 `spawn` / `update` / `drawGroup`。
 
-关卡波次配置位于 `Game.cpp` 的 `InitNormalLevels()` 方法中：
+---
+
+## AI 混合避障算法（APF 斥力场）
+
+AI 演示模式采用 **人工势场法（Artificial Potential Field, APF）** 的局部斥力场与策略意图加权融合：
+
+- 对安全半径 `safeRadius` 内的每颗弹幕计算平方反比排斥力 $\vec{F}_i$：
+
+$$\vec{F}_i = k \left(\frac{1}{|\vec{d}_i|} - \frac{1}{\text{safeRadius}}\right) \frac{\vec{d}_i}{|\vec{d}_i|^2}, \quad |\vec{d}_i| \le \text{safeRadius}$$
+
+- 将所有威胁弹幕的斥力矢量叠加得到 $\vec{F}_{\text{repulsion}}$，再与策略层意图方向 $\vec{F}_{\text{intent}}$ 融合：
+
+$$\vec{F}_{\text{final}} = w_{\text{repulsion}} \cdot \text{normalize}(\vec{F}_{\text{repulsion}}) + w_{\text{intent}} \cdot \vec{F}_{\text{intent}}$$
+
+可在 [Game.cpp](file:///d:/A_college/Project/TouhouOOP/TouhouOOP/Game.cpp) 的 `InitAIDemo()` 中调节默认参数：
 
 ```cpp
-// 第一波敌人配置示例
-waveData w1;
-w1.waveDelay = 2000;           // 波次开始前等待时间（毫秒）
-
-SpawnEvent e1;
-e1.startTime = 500;            // 波次开始后多久生成（毫秒）
-e1.count = 10;                 // 生成敌人数量
-e1.interval = 400;             // 每个敌人生成间隔（毫秒）
-e1.hp = 1;                     // 敌人血量
-e1.type = eType::normal;       // 敌人类型
-e1.startX = CentralX;          // 起始 X 坐标
-e1.startY = TopEdge;           // 起始 Y 坐标
-e1.moveLogic = Moves::SineWave(CentralX, 50, 2.0f, 3.0f); // 移动逻辑
+aiController->SetAvoidanceParams(80.0f, 0.8f, 0.2f); // 危险半径(px)、斥力权重、意图权重
 ```
 
 ---
 
-## 🐛 故障排除 / 常见问题
+## 常见问题
 
-### 1. 编译错误：`fatal error C1083: 无法打开包括文件: "graphics.h"`
-
-**原因：** EasyX 图形库未正确安装或 Visual Studio 未识别到头文件路径。
-
-**解决方案：**
-```bash
-# 步骤 1：重新安装 EasyX
-# 从 https://easyx.cn/ 下载最新版安装包
-# 运行安装程序，确保选择了正确的 Visual Studio 版本
-
-# 步骤 2：手动添加包含目录（如果自动安装失败）
-# 在 Visual Studio 中：
-# 项目 → 属性 → C/C++ → 常规 → 附加包含目录
-# 添加：C:\Program Files (x86)\EasyX\include
-
-# 步骤 3：添加库目录
-# 项目 → 属性 → 链接器 → 常规 → 附加库目录
-# 添加：C:\Program Files (x86)\EasyX\lib
-```
-
-### 2. 运行时错误：`无法启动程序，找不到 EasyX.dll`
-
-**原因：** 动态链接库未正确配置或缺失。
-
-**解决方案：**
-```bash
-# 方案 1：将 EasyX.dll 复制到 exe 同目录
-copy "C:\Program Files (x86)\EasyX\lib\EasyX.dll" ".\x64\Release\"
-
-# 方案 2：添加系统环境变量
-# 将 C:\Program Files (x86)\EasyX\lib 添加到系统 PATH
-
-# 方案 3：使用静态链接（推荐）
-# 项目属性 → C/C++ → 代码生成 → 运行库 → 多线程 (/MT)
-```
-
-### 3. AI 模式启动失败：`[Game] 启动 Python 服务器失败！`
-
-**原因：** Python 未安装或不在系统 PATH 中，或 `ai_server.py` 文件缺失。
-
-**解决方案：**
-```bash
-# 步骤 1：检查 Python 是否安装
-python --version
-# 应输出：Python 3.8.x 或更高版本
-
-# 步骤 2：检查 ai_server.py 是否存在
-ls ai_server.py
-# 应显示文件存在
-
-# 步骤 3：手动测试 Python 服务器
-python ai_server.py
-# 应输出：[AI Server] 正在监听 0.0.0.0:9090...
-
-# 步骤 4：如果 Python 不在 PATH 中，修改 Game.cpp 中的启动命令
-# 将 "python ai_server.py" 改为完整路径：
-# "C:\\Python38\\python.exe ai_server.py"
-```
-
-## 📝 开发说明
-
-### 添加新弹幕类型
-
-1. 在 `Barrage.h` 的 `bType` 枚举中添加新类型
-2. 在 `Barrage.cpp` 中实现对应的弹幕生成函数
-3. 在 `Game.cpp` 的 `Barrages()` 方法中添加 switch case
-
-### 添加新敌人类型
-
-1. 在 `Enemy.h` 的 `eType` 枚举中添加新类型
-2. 在 `Enemy.cpp` 中配置对应的宽高和图像资源
-3. 在 `Game.cpp` 的关卡配置中使用新类型
-
-### 调试技巧
-
-- 按住 **TAB** 键显示碰撞判定圈（红色中心点 + 绿色判定圈）
-- 修改 `Library.h` 中的常量可快速调整游戏区域大小
-- 使用 Visual Studio 的性能分析器定位性能瓶颈
+1. **编译报 `fatal error C1083: 无法打开包括文件: "graphics.h"` 或链接缺少 `EasyXw.lib`**
+   - 请确认已安装 [EasyX](https://easyx.cn/) 并勾选对应版本的 Visual Studio；若仍找不到，在项目属性中检查 `C/C++ -> 附加包含目录` 与 `链接器 -> 附加库目录` 是否包含 EasyX 的 `include` 和 `lib\x64`。
+2. **RL / AI 模式提示端口绑定失败**
+   - 检查本机 UDP `9090` 端口是否被之前的后台 `python` 或残留游戏进程占用。
+3. **运行时感觉掉帧或波动**
+   - 查看控制台 `[FPS]` 输出（按 `F3` 开关），通过 `bg / barr / enemy / fx / present` 各栏耗时定位瓶颈；Debug 模式受 STL 迭代器检查与 GDI 影响会显著慢于开启优化的构建。
 
 ---
 
-## 后续开发规划
+## 许可证与致谢
 
-- 优化斥力算法
-- 增加弹幕类型
-- 使用强化学习训练避障模型，替换现有的外部大模型操控
-
----
-
-## 📄 许可证
-
-本项目采用 MIT 许可证。详见 [LICENSE](LICENSE) 文件。
-
----
-
-## 🙏 致谢
-
-- [EasyX 图形库](https://easyx.cn/) - 提供简洁的 Windows 图形接口
-- [东方Project](https://www16.big.or.jp/~zun/) - 原作灵感来源
-- [nlohmann/json](https://github.com/nlohmann/json) - C++ JSON 解析库
-
----
-
-**注意：** 本项目仅供学习交流使用，请勿用于商业用途。游戏素材版权归原作者(上海アリス幻楽団, ZUN)所有。
+- 本项目采用 **MIT License** 开源。
+- 致谢：[EasyX 图形库](https://easyx.cn/)、[nlohmann/json](https://github.com/nlohmann/json)、[Gymnasium](https://gymnasium.farama.org/)、[Stable-Baselines3](https://stable-baselines3.readthedocs.io/) 以及东方 Project 原作团队（上海アリス幻樂団 / ZUN）。
+- **声明**：本项目仅用于学习与技术交流，请勿用于商业用途，游戏内美工与音频素材版权归原作者所有。
