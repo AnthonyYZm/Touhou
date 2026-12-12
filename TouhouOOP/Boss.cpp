@@ -120,7 +120,7 @@ void BossController::update(Enemy& enemy, std::int64_t frame) {
 
     const float bossMargin = 70.0f;
     enemy.x = (std::max)(LeftEdge + bossMargin, (std::min)(LeftEdge + WIDTH - bossMargin, enemy.x));
-    enemy.y = (std::max)(TopEdge + 70.0f, (std::min)(TopEdge + 240.0f, enemy.y));
+    enemy.y = (std::max)(TopEdge + 70.0f, (std::min)(TopEdge + HEIGHT * 0.55f, enemy.y));
 
     if (enemy.hp <= 0 || elapsed >= (std::max)(0, phase.durationFrames)) {
         advancePhase(enemy, enemy.hp <= 0);

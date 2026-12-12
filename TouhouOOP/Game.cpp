@@ -648,13 +648,53 @@ void Game::CheckCollision() {
 	if (!Hero.isInvincible()) {
 		for (auto* b : Barr.barrList) {
 			if (!b->isAlive()) continue;
-			// 弹幕判定半径 
+			// 弹幕判定半径（激光束按朝向做线段最近点判定）
 			float barrCx = b->x;
 			float barrCy = b->y;
-			float bR = (float)b->getWidth() / 2; 
-			float barrR = 0;
-			if (b->getStyle() == BulletStyle::RICE_BULE || b->getStyle() == BulletStyle::RICE_RED) barrR = bR;
-			else barrR = bR - 4;
+			float barrR = 0.0f;
+			const BulletStyle st = b->getStyle();
+			if (st == BulletStyle::TH10_LASER_CYAN || st == BulletStyle::TH10_BEAM_CYAN) {
+				const float vx = b->getVx();
+				const float vy = b->getVy();
+				const float vLen = std::hypot(vx, vy);
+				const float dx = (vLen > 1e-4f) ? (vx / vLen) : 0.0f;
+				const float dy = (vLen > 1e-4f) ? (vy / vLen) : 1.0f;
+				const float halfLen = (std::max)(8.0f, static_cast<float>(b->getHeight()) * 0.42f);
+				const float proj = (std::clamp)((Hero.x - b->x) * dx + (Hero.y - b->y) * dy, -halfLen, halfLen);
+				barrCx = b->x + dx * proj;
+				barrCy = b->y + dy * proj;
+				barrR = (st == BulletStyle::TH10_BEAM_CYAN) ? 7.0f : 5.0f;
+			} else {
+				switch (st) {
+				case BulletStyle::RICE_BULE:
+				case BulletStyle::RICE_RED:
+					barrR = 4.5f;
+					break;
+				case BulletStyle::TH10_BALL_BLUE:
+				case BulletStyle::TH10_BALL_RED:
+					barrR = 5.5f;
+					break;
+				case BulletStyle::TH10_SCALE_CYAN:
+				case BulletStyle::TH10_SCALE_RED:
+				case BulletStyle::TH10_RICE_YELLOW:
+				case BulletStyle::TH10_STAR_SMALL_CYAN:
+					barrR = 5.0f;
+					break;
+				case BulletStyle::TH10_STAR_BLUE:
+				case BulletStyle::TH10_STAR_GREEN:
+					barrR = 10.0f;
+					break;
+				case BulletStyle::TH10_ORB_BLUE:
+					barrR = 12.0f;
+					break;
+				case BulletStyle::BLUE_BIG:
+					barrR = 14.0f;
+					break;
+				default:
+					barrR = (std::max)(2.0f, static_cast<float>(b->getWidth()) * 0.5f - 4.0f);
+					break;
+				}
+			}
 
 			if (checkCircleCollide(Hero.x, Hero.y, heroR, barrCx, barrCy, barrR)) {
 				Hero.hit();

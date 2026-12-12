@@ -32,6 +32,10 @@ private:
 	static IMAGE imgRiceRed;
 	static IMAGE imgBlueBig;
 	static IMAGE imgRed;
+	static IMAGE imgTh10Etama;
+	static IMAGE imgTh10Etama6;
+	static IMAGE imgTh10Etama2;
+	static IMAGE imgTh10Etama3;
 	IMAGE cacheImg;
 	bool isRotated;
 	int rotationBin;
@@ -88,4 +92,6 @@ public:
 	bool isCancelImmune() const { return trajectory.IsCancelImmune(); }
 	void setVx(float value) { trajectory.SetVelocity(value, trajectory.vy); }
 	void setVy(float value) { trajectory.SetVelocity(trajectory.vx, value); }
+	float getVx() const { return trajectory.vx; }
+	float getVy() const { return trajectory.vy; }
 };

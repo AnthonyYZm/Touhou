@@ -288,7 +288,7 @@ void Spellcard::PortraitAnim::Update() {
 void Spellcard::init() {
 	if (loaded) return;
 	loadimage(&imgReimuSpell, L"resource/other/ReimuSpell.png");
-	loadimage(&imgSanaeSpell, L"resource/other/sanaeSpell.png");
+	loadimage(&imgSanaeSpell, L"resource/th10/face05ct.png");
 	loadimage(&imgSpellName, L"resource/text/spellcardAttack.png");
 	loadimage(&imgRibbon, L"resource/other/etama3.png");
 	loaded = true;
@@ -329,7 +329,7 @@ void Spellcard::Start(int id, const std::wstring& spellName, int durationFrames,
 	bonusFailed = false;
 	ribbonElapsed = 0;
 
-	bossPortrait.Start(&imgSanaeSpell, 256, 384, FramesFromMs(1500));
+	bossPortrait.Start(&imgSanaeSpell, 256, 512, FramesFromMs(1500));
 
 	nameStage = 0;
 	nameX = Interp::Constant(static_cast<float>(LeftEdge + WIDTH - 150));

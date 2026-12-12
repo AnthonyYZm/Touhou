@@ -345,6 +345,121 @@ ShotPattern OrbitRelease(float speed, float angularSpeed, int count, int orbitMs
     });
 }
 
+ShotPattern Th10Pentagram(float starRadius, float releaseSpeed, float turnRate,
+                          int holdMs, int totalSteps, int dir, BulletStyle style) {
+    const std::int64_t holdFrames = FramesFromMs(holdMs);
+    const float sign = (dir >= 0) ? 1.0f : -1.0f;
+    const bool isBeam = (style == BulletStyle::TH10_LASER_CYAN || style == BulletStyle::TH10_BEAM_CYAN);
+    const StarVertex pStart = getStarVertex(0, starRadius);
+    const StarVertex pEnd = getStarVertex(2, starRadius);
+    const float edx = pEnd.x - pStart.x;
+    const float edy = pEnd.y - pStart.y;
+    const float elen = (std::max)(0.001f, std::sqrt(edx * edx + edy * edy));
+    const float ux = edx / elen;
+    const float uy = edy / elen;
+    float nx = -uy;
+    float ny = ux;
+    if (((pStart.x + pEnd.x) * 0.5f) * nx + ((pStart.y + pEnd.y) * 0.5f) * ny < 0.0f) {
+        nx = -nx;
+        ny = -ny;
+    }
+    const float baseOutAngle = isBeam
+        ? std::atan2(uy, ux)
+        : std::atan2(ny * 0.75f + sign * uy * 0.25f, nx * 0.75f + sign * ux * 0.25f);
+
+    return lockedPattern(5, [=](int i, const EmitContext& c) {
+        const int steps = (std::max)(1, totalSteps);
+        const float t = (static_cast<float>(c.burst) + 0.5f) / static_cast<float>(steps);
+        const float lx = pStart.x + edx * t;
+        const float ly = pStart.y + edy * t;
+        const float rot = c.heading * (pi / 180.0f) + i * (2.0f * pi / 5.0f);
+        const float cosR = std::cos(rot);
+        const float sinR = std::sin(rot);
+        const float wx = c.x + lx * cosR - ly * sinR;
+        const float wy = c.y + lx * sinR + ly * cosR;
+
+        SpawnDesc d = shot(wx, wy, baseOutAngle + rot, (std::max)(0.2f, releaseSpeed), style);
+        if (holdFrames > 0) {
+            d.program = { Xform::Hold(static_cast<int>(holdFrames)),
+                          Xform::TurnBy(turnRate * sign, FramesFromMs(900)) };
+        } else if (turnRate != 0.0f) {
+            d.program = { Xform::TurnBy(turnRate * sign, FramesFromMs(900)) };
+        }
+        return d;
+    });
+}
+
+ShotPattern Th10LayeredRing(int ways, int layers, float minSpeed, float maxSpeed,
+                            float angleOffsetRad, float layerAngleStepRad, BulletStyle style) {
+    const int safeWays = (std::max)(1, ways);
+    const int safeLayers = (std::max)(1, layers);
+    return ShotPattern(safeWays * safeLayers, [=](int i, const EmitContext& c) {
+        const int way = i % safeWays;
+        const int layer = i / safeWays;
+        const float t = (safeLayers > 1) ? static_cast<float>(layer) / static_cast<float>(safeLayers - 1) : 0.0f;
+        const float speed = minSpeed + (maxSpeed - minSpeed) * t;
+        const float angle = ringAngle(c.heading, way, safeWays) + angleOffsetRad + layer * layerAngleStepRad;
+        return shot(c.x, c.y, angle, speed, style);
+    });
+}
+
+ShotPattern Th10CurvedStream(int ways, float speed, float turnRatePerFrame,
+                             int turnFrames, int dir, BulletStyle style) {
+    const int safeWays = (std::max)(1, ways);
+    const float turn = turnRatePerFrame * ((dir >= 0) ? 1.0f : -1.0f);
+    return ShotPattern(safeWays, [=](int i, const EmitContext& c) {
+        SpawnDesc d = shot(c.x, c.y, ringAngle(c.heading, i, safeWays), speed, style);
+        if (turn != 0.0f && turnFrames > 0) {
+            d.program = { Xform::TurnBy(turn, turnFrames) };
+        }
+        return d;
+    });
+}
+
+ShotPattern Th10PartingSeaWave(float speed, float accel, int rows, float gapHalfWidth,
+                               BulletStyle scaleStyle, BulletStyle starStyle) {
+    const int safeRows = (std::max)(1, rows);
+    return ShotPattern(safeRows * 2, [=](int i, const EmitContext& c) {
+        const int row = i / 2;
+        const bool rightSide = (i % 2) != 0;
+        const float u = (safeRows > 1) ? static_cast<float>(row) / static_cast<float>(safeRows - 1) : 0.0f;
+        const float laneCenterX = LeftEdge + WIDTH * 0.5f + std::sin(c.heading * (pi / 180.0f)) * 55.0f;
+        const float dist = gapHalfWidth + u * (WIDTH * 0.36f);
+        const float startX = (std::clamp)(laneCenterX + (rightSide ? dist : -dist),
+                                          static_cast<float>(LeftEdge) + 12.0f,
+                                          static_cast<float>(Right) - 12.0f);
+        const float startY = TopEdge + 40.0f + u * 260.0f;
+        const float spread = 0.24f * (1.0f - 0.5f * u);
+        const float angle = pi * 0.5f + (rightSide ? spread : -spread);
+        const BulletStyle st = (row % 3 == 0) ? starStyle : scaleStyle;
+
+        SpawnDesc d = shot(startX, startY, angle, speed + u * 0.6f, st);
+        if (accel != 0.0f) {
+            d.program = { Xform::Accelerate(accel, FramesFromMs(1100)) };
+        }
+        return d;
+    });
+}
+
+ShotPattern Th10KamikazeSpiral(int arms, float startSpeed, float accel,
+                               float turnRatePerFrame, int accelFrames, int dir, BulletStyle style) {
+    const int safeArms = (std::max)(1, arms);
+    const float sign = (dir >= 0) ? 1.0f : -1.0f;
+    const int frames = (std::max)(1, accelFrames);
+    return ShotPattern(safeArms, [=](int i, const EmitContext& c) {
+        const float a = ringAngle(c.heading, i, safeArms);
+        const float ox = c.x + 24.0f * std::cos(a);
+        const float oy = c.y + 24.0f * std::sin(a);
+        SpawnDesc d = shot(ox, oy, a, startSpeed, style);
+        d.program = {
+            Xform::Hold(FramesFromMs(140)),
+            Xform::Accelerate(accel, frames),
+            Xform::TurnBy(turnRatePerFrame * sign, frames).Concurrent()
+        };
+        return d;
+    });
+}
+
 } // namespace BulletPatterns
 
 // ── BulletTrajectory ───────────────────────────────────────────────────────

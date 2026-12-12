@@ -8,8 +8,8 @@ BackgroundManager::BackgroundManager() {
 
 void BackgroundManager::init() {
 	loadimage(&bgNormal, L"resource/background/game.png", WIDTH, HEIGHT);
-	loadimage(&bgSpellBase, L"resource/background/cdbg05a.png", WIDTH, HEIGHT);
-	loadimage(&bgSpellLayer, L"resource/background/cdbg05b.png", WIDTH, WIDTH);
+	loadimage(&bgSpellBase, L"resource/th10/cdbg05a.png", WIDTH, HEIGHT);
+	loadimage(&bgSpellLayer, L"resource/th10/cdbg05b.png", WIDTH, WIDTH);
 	loadimage(&bg, L"resource/background/bg.png", screenWidth, screenHeight);
 
 }

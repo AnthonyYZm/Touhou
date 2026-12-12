@@ -41,6 +41,106 @@ IMAGE Barrage::imgRiceRed;
 IMAGE Barrage::imgBlueBig;
 IMAGE Barrage::mxtsSpell;
 IMAGE Barrage::imgRed;
+IMAGE Barrage::imgTh10Etama;
+IMAGE Barrage::imgTh10Etama6;
+IMAGE Barrage::imgTh10Etama2;
+IMAGE Barrage::imgTh10Etama3;
+
+namespace {
+    constexpr int kRotBins = 32;
+    constexpr int kStyleCount = static_cast<int>(BulletStyle::TH10_BEAM_CYAN) + 1;
+    IMAGE gRotCache[kStyleCount][kRotBins];
+    bool gRotReady[kStyleCount][kRotBins] = {};
+
+    bool isRotatingStyle(BulletStyle s) {
+        switch (s) {
+        case BulletStyle::RICE_BULE:
+        case BulletStyle::RICE_RED:
+        case BulletStyle::TH10_SCALE_CYAN:
+        case BulletStyle::TH10_SCALE_RED:
+        case BulletStyle::TH10_RICE_YELLOW:
+        case BulletStyle::TH10_STAR_BLUE:
+        case BulletStyle::TH10_STAR_GREEN:
+        case BulletStyle::TH10_STAR_SMALL_CYAN:
+        case BulletStyle::TH10_LASER_CYAN:
+        case BulletStyle::TH10_BEAM_CYAN:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    IMAGE* sheetForStyle(BulletStyle s,
+                         IMAGE& imgGreen, IMAGE& imgBlue, IMAGE& imgRiceBlue,
+                         IMAGE& imgRiceRed, IMAGE& imgRed,
+                         IMAGE& imgEtama, IMAGE& imgEtama6,
+                         IMAGE& imgEtama2, IMAGE& imgEtama3) {
+        switch (s) {
+        case BulletStyle::GREEN_: return &imgGreen;
+        case BulletStyle::BLUE_:
+        case BulletStyle::BLUE_BIG: return &imgBlue;
+        case BulletStyle::RED_: return &imgRed;
+        case BulletStyle::RICE_BULE: return &imgRiceBlue;
+        case BulletStyle::RICE_RED: return &imgRiceRed;
+        case BulletStyle::TH10_BALL_BLUE:
+        case BulletStyle::TH10_BALL_RED:
+        case BulletStyle::TH10_SCALE_CYAN:
+        case BulletStyle::TH10_SCALE_RED:
+        case BulletStyle::TH10_RICE_YELLOW:
+        case BulletStyle::TH10_ORB_BLUE:
+        case BulletStyle::TH10_STAR_SMALL_CYAN:
+            return &imgEtama;
+        case BulletStyle::TH10_STAR_BLUE:
+        case BulletStyle::TH10_STAR_GREEN:
+            return &imgEtama6;
+        case BulletStyle::TH10_LASER_CYAN:
+        case BulletStyle::TH10_BEAM_CYAN:
+            (void)imgEtama2;
+            return &imgEtama3;
+        default: return nullptr;
+        }
+    }
+
+    void drawSizeForStyle(BulletStyle s, const BulletRect& r, int& dstX, int& dstY) {
+        switch (s) {
+        case BulletStyle::RICE_BULE:
+        case BulletStyle::RICE_RED:
+            dstX = (int)(r.w * 1.2f); dstY = (int)(r.h * 1.2f);
+            break;
+        case BulletStyle::BLUE_BIG:
+            dstX = (int)(r.w * 1.5f); dstY = (int)(r.h * 1.5f);
+            break;
+        case BulletStyle::TH10_BALL_BLUE:
+        case BulletStyle::TH10_BALL_RED:
+            dstX = 24; dstY = 24;
+            break;
+        case BulletStyle::TH10_SCALE_CYAN:
+        case BulletStyle::TH10_SCALE_RED:
+            dstX = 24; dstY = 21;
+            break;
+        case BulletStyle::TH10_RICE_YELLOW:
+            dstX = 22; dstY = 19;
+            break;
+        case BulletStyle::TH10_ORB_BLUE:
+        case BulletStyle::TH10_STAR_BLUE:
+        case BulletStyle::TH10_STAR_GREEN:
+            dstX = 46; dstY = 46;
+            break;
+        case BulletStyle::TH10_STAR_SMALL_CYAN:
+            dstX = 22; dstY = 22;
+            break;
+        case BulletStyle::TH10_LASER_CYAN:
+            dstX = 20; dstY = 128;
+            break;
+        case BulletStyle::TH10_BEAM_CYAN:
+            dstX = 28; dstY = 160;
+            break;
+        default:
+            dstX = r.w; dstY = r.h;
+            break;
+        }
+    }
+}
 
 Barrage::Barrage(float _x, float _y, BulletStyle _style) : Role(_x, _y) {
     if (imgGreen.getwidth() == 0) loadimage(&imgGreen, L"resource/barrage/mid_bullet_darkGreen.png");
@@ -49,6 +149,10 @@ Barrage::Barrage(float _x, float _y, BulletStyle _style) : Role(_x, _y) {
     if (imgRiceRed.getwidth() == 0) loadimage(&imgRiceRed, L"resource/barrage/rice_bullet.png");
     if (mxtsSpell.getwidth() == 0) loadimage(&mxtsSpell, L"resource/barrage/etama_big.png");
     if (imgRed.getwidth() == 0) loadimage(&imgRed, L"resource/barrage/red_bullet.png");
+    if (imgTh10Etama.getwidth() == 0) loadimage(&imgTh10Etama, L"resource/th10/etama.png");
+    if (imgTh10Etama6.getwidth() == 0) loadimage(&imgTh10Etama6, L"resource/th10/etama6.png");
+    if (imgTh10Etama2.getwidth() == 0) loadimage(&imgTh10Etama2, L"resource/th10/etama2.png");
+    if (imgTh10Etama3.getwidth() == 0) loadimage(&imgTh10Etama3, L"resource/th10/etama3.png");
 
     resetForReuse(_x, _y, _style);
 }
@@ -143,49 +247,77 @@ BulletRect Barrage::getRect(BulletStyle s) {
     case BulletStyle::RICE_RED: return { 36, 0, riceWidth, riceHeight };
     case BulletStyle::RED_: return { 0, 0, darkGreenWidth, darkGreenHeight };
     case BulletStyle::BLUE_BIG: return { 0, 0, (int)(darkGreenWidth * 1.5f), (int)(darkGreenWidth * 1.5f) };
+    case BulletStyle::TH10_BALL_BLUE: return { 96, 48, 16, 16 };
+    case BulletStyle::TH10_BALL_RED: return { 32, 48, 16, 16 };
+    case BulletStyle::TH10_SCALE_CYAN: return { 96, 97, 16, 14 };
+    case BulletStyle::TH10_SCALE_RED: return { 32, 97, 16, 14 };
+    case BulletStyle::TH10_RICE_YELLOW: return { 192, 65, 16, 14 };
+    case BulletStyle::TH10_ORB_BLUE: return { 97, 209, 30, 30 };
+    case BulletStyle::TH10_STAR_BLUE: return { 97, 1, 30, 30 };
+    case BulletStyle::TH10_STAR_GREEN: return { 161, 1, 30, 30 };
+    case BulletStyle::TH10_STAR_SMALL_CYAN: return { 113, 129, 14, 14 };
+    case BulletStyle::TH10_LASER_CYAN: return { 48, 0, 14, 128 };
+    case BulletStyle::TH10_BEAM_CYAN: return { 0, 0, 14, 128 };
     default: return { 0, 0, darkGreenWidth, darkGreenHeight };
     }
 }
 
-int Barrage::getWidth() const { return getRect(style).w; }
-int Barrage::getHeight() const { return getRect(style).h; }
+int Barrage::getWidth() const {
+    int dw = 0, dh = 0;
+    drawSizeForStyle(style, getRect(style), dw, dh);
+    return dw;
+}
+int Barrage::getHeight() const {
+    int dw = 0, dh = 0;
+    drawSizeForStyle(style, getRect(style), dw, dh);
+    return dh;
+}
 
 void Barrage::calRotation() {
-    const bool isRice = (style == BulletStyle::RICE_BULE || style == BulletStyle::RICE_RED);
-    if (!isRice) {
+    if (!isRotatingStyle(style)) {
         isRotated = false;
         return;
     }
 
-    BulletRect r = getRect(style);
-    IMAGE* imgPtr = (style == BulletStyle::RICE_BULE) ? &imgRiceBlue : &imgRiceRed;
-    if (imgPtr->getwidth() == 0) return;
+    const int sIdx = static_cast<int>(style);
+    if (sIdx < 0 || sIdx >= kStyleCount) {
+        isRotated = false;
+        return;
+    }
 
-    // 旋转位图只在朝向改变到另一个 11.25° 的格子时才重画。米弹在环绕、加速时
-    // 朝向逐帧都在变，如果每帧都调 rotateimage 会成为最热的一段 GDI 代码。
+    IMAGE* imgPtr = sheetForStyle(style, imgGreen, imgBlue, imgRiceBlue, imgRiceRed, imgRed,
+                                  imgTh10Etama, imgTh10Etama6, imgTh10Etama2, imgTh10Etama3);
+    if (imgPtr == nullptr || imgPtr->getwidth() == 0) return;
+
+    // 旋转位图只在朝向改变到另一个 11.25° 的格子时才重画，并按 (BulletStyle, bin) 全局共享。
     const float angle = atan2(trajectory.vy, trajectory.vx);
     const int bin = static_cast<int>(std::floor(angle * (16.0f / PI) + 0.5f) + 32) % 32;
     if (isRotated && rotationBin == bin) return;
     rotationBin = bin;
-    const float theta = PI / 2.0f - angle;
-    const int side = (std::max)(r.w, r.h);
-    IMAGE squareImg(side, side);
-    SetWorkingImage(&squareImg);
-    std::memset(GetImageBuffer(&squareImg), 0, side * side * sizeof(DWORD));
-    const int offsetX = (side - r.w) / 2;
-    const int offsetY = (side - r.h) / 2;
-    SetWorkingImage(imgPtr);
-    IMAGE tempImg;
-    getimage(&tempImg, r.x, r.y, r.w, r.h);
-    SetWorkingImage(&squareImg);
-    putimage(offsetX, offsetY, &tempImg, SRCPAINT);
-    SetWorkingImage(NULL);
-    rotateimage(&cacheImg, &squareImg, theta);
 
-    DWORD* pMem = GetImageBuffer(&cacheImg);
-    const int pixelCount = cacheImg.getwidth() * cacheImg.getheight();
-    for (int i = 0; i < pixelCount; ++i) {
-        if ((pMem[i] & 0x00FFFFFF) != 0) pMem[i] |= 0xFF000000;
+    if (!gRotReady[sIdx][bin]) {
+        const BulletRect r = getRect(style);
+        const float theta = PI / 2.0f - static_cast<float>(bin) * (PI / 16.0f);
+        const int side = (std::max)(r.w, r.h);
+        IMAGE squareImg(side, side);
+        SetWorkingImage(&squareImg);
+        std::memset(GetImageBuffer(&squareImg), 0, side * side * sizeof(DWORD));
+        const int offsetX = (side - r.w) / 2;
+        const int offsetY = (side - r.h) / 2;
+        SetWorkingImage(imgPtr);
+        IMAGE tempImg;
+        getimage(&tempImg, r.x, r.y, r.w, r.h);
+        SetWorkingImage(&squareImg);
+        putimage(offsetX, offsetY, &tempImg, SRCPAINT);
+        SetWorkingImage(NULL);
+        rotateimage(&gRotCache[sIdx][bin], &squareImg, theta);
+
+        DWORD* pMem = GetImageBuffer(&gRotCache[sIdx][bin]);
+        const int pixelCount = gRotCache[sIdx][bin].getwidth() * gRotCache[sIdx][bin].getheight();
+        for (int i = 0; i < pixelCount; ++i) {
+            if ((pMem[i] & 0x00FFFFFF) != 0) pMem[i] |= 0xFF000000;
+        }
+        gRotReady[sIdx][bin] = true;
     }
     isRotated = true;
 }
@@ -198,42 +330,38 @@ void Barrage::draw() {
         return;
     }
 
-    // update() 会保留边界外一圈生命周期缓冲；这些对象无需进入 GDI 绘制路径。
-    constexpr float renderMargin = 36.0f;
+    // update() 会保留边界外一圈生命周期缓冲；激光片段较长，放宽裁剪边距以免提前消失。
+    const float renderMargin = (style == BulletStyle::TH10_LASER_CYAN || style == BulletStyle::TH10_BEAM_CYAN) ? 140.0f : 44.0f;
     if (x < LeftEdge - renderMargin || x > Right + renderMargin ||
         y < TopEdge - renderMargin || y > Bottom + renderMargin) {
         return;
     }
 
-    if (isRotated) {
-        const int rw = cacheImg.getwidth();
-        const int rh = cacheImg.getheight();
-        putimagePNG((int)(x - rw / 2), (int)(y - rh / 2), rw, rh, &cacheImg, 0, 0, rw, rh);
-        return;
-    }
-
-    IMAGE* imgPtr = nullptr;
     BulletRect r = getRect(style);
     int dstX = r.w;
     int dstY = r.h;
-    switch (style) {
-    case BulletStyle::GREEN_: imgPtr = &imgGreen; break;
-    case BulletStyle::RICE_BULE:
-        imgPtr = &imgRiceBlue;
-        dstX = (int)(riceWidth * 1.2f); dstY = (int)(riceHeight * 1.2f);
-        break;
-    case BulletStyle::RICE_RED:
-        imgPtr = &imgRiceRed;
-        dstX = (int)(riceWidth * 1.2f); dstY = (int)(riceHeight * 1.2f);
-        break;
-    case BulletStyle::BLUE_BIG:
-        imgPtr = &imgBlue;
+    drawSizeForStyle(style, r, dstX, dstY);
+
+    if (isRotated) {
+        const int sIdx = static_cast<int>(style);
+        if (sIdx >= 0 && sIdx < kStyleCount && rotationBin >= 0 && rotationBin < kRotBins && gRotReady[sIdx][rotationBin]) {
+            IMAGE& rotImg = gRotCache[sIdx][rotationBin];
+            const int rw = rotImg.getwidth();
+            const int rh = rotImg.getheight();
+            const int sideSrc = (std::max)(r.w, r.h);
+            const int sideDst = (std::max)(dstX, dstY);
+            const float scale = (sideSrc > 0) ? (static_cast<float>(sideDst) / static_cast<float>(sideSrc)) : 1.0f;
+            const int drawW = (std::max)(1, static_cast<int>(std::round(rw * scale)));
+            const int drawH = (std::max)(1, static_cast<int>(std::round(rh * scale)));
+            putimagePNG((int)(x - drawW / 2), (int)(y - drawH / 2), rw, rh, &rotImg, 0, 0, drawW, drawH);
+            return;
+        }
+    }
+
+    IMAGE* imgPtr = sheetForStyle(style, imgGreen, imgBlue, imgRiceBlue, imgRiceRed, imgRed,
+                                  imgTh10Etama, imgTh10Etama6, imgTh10Etama2, imgTh10Etama3);
+    if (style == BulletStyle::BLUE_BIG) {
         r.w = darkGreenWidth; r.h = darkGreenHeight;
-        dstX = (int)(darkGreenWidth * 1.5f); dstY = (int)(darkGreenHeight * 1.5f);
-        break;
-    case BulletStyle::BLUE_: imgPtr = &imgBlue; break;
-    case BulletStyle::RED_: imgPtr = &imgRed; break;
-    default: break;
     }
     if (imgPtr != nullptr && imgPtr->getwidth() > 0) {
         putimagePNG((int)(x - dstX / 2), (int)(y - dstY / 2), r.w, r.h, imgPtr, r.x, r.y, dstX, dstY);

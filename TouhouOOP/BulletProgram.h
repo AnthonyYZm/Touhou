@@ -30,7 +30,20 @@
 // ───────────────────────────────────────────────────────────────────────────
 
 // 子弹外观。放在这里而不是 Barrage.h，是因为 SpawnDesc 要按外观描述子弹出射。
-enum class BulletStyle { GREEN_, BLUE_, RED_, RICE_BULE, RICE_RED, BLUE_BIG };
+enum class BulletStyle {
+	GREEN_, BLUE_, RED_, RICE_BULE, RICE_RED, BLUE_BIG,
+	TH10_BALL_BLUE,
+	TH10_BALL_RED,
+	TH10_SCALE_CYAN,
+	TH10_SCALE_RED,
+	TH10_RICE_YELLOW,
+	TH10_ORB_BLUE,
+	TH10_STAR_BLUE,
+	TH10_STAR_GREEN,
+	TH10_STAR_SMALL_CYAN,
+	TH10_LASER_CYAN,
+	TH10_BEAM_CYAN
+};
 
 // 一次齐射的角度排布方式。仅在「用 SpawnDesc 直接描述整个齐射」时生效
 // （见 ShotPattern 的 SpawnDesc 构造函数与子弹出射），具名弹型工厂会自行摆放。
@@ -264,5 +277,26 @@ ShotPattern SineWall(float speed, float frequency, int perSide, float amplitude,
 // 环绕释放：count 颗以固定半径环绕，环绕时长逐颗错开 14ms，到期后沿切线甩出。
 ShotPattern OrbitRelease(float speed, float angularSpeed, int count, int orbitMs, int dir,
                          float radiusGrowth, BulletStyle style);
+
+// 东方风神录 5 面 Boss 早苗专用弹型：
+// 五芒星轨迹（沿五角星边分 totalSteps 步采样，每步对称发射 5 颗并短暂滞留后偏转展开）。
+ShotPattern Th10Pentagram(float starRadius, float releaseSpeed, float turnRate,
+                          int holdMs, int totalSteps, int dir, BulletStyle style);
+
+// 多层同心环形弹（Boss2 / Boss3 分层鳞弹、神之风 16 向中玉环）。
+ShotPattern Th10LayeredRing(int ways, int layers, float minSpeed, float maxSpeed,
+                            float angleOffsetRad, float layerAngleStepRad, BulletStyle style);
+
+// 定向弯曲螺旋流（Boss1 / 开昼客星 / 星术仪式对转弯曲射线）。
+ShotPattern Th10CurvedStream(int ways, float speed, float turnRatePerFrame,
+                             int turnFrames, int dir, BulletStyle style);
+
+// 开海「割海成路之日」摩西分海波浪弹幕（左右分海通道 + 鳞弹/大星弹交替加速下压）。
+ShotPattern Th10PartingSeaWave(float speed, float accel, int rows, float gapHalfWidth,
+                               BulletStyle scaleStyle, BulletStyle starStyle);
+
+// 奇迹「神之风」神风米弹螺旋（短暂停顿后同步加速与偏转，形成对称双旋风）。
+ShotPattern Th10KamikazeSpiral(int arms, float startSpeed, float accel,
+                               float turnRatePerFrame, int accelFrames, int dir, BulletStyle style);
 
 } // namespace BulletPatterns

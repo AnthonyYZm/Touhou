@@ -204,137 +204,164 @@ void BuildStage1Waves(std::vector<StageEvent>& events) {
 } // namespace
 
 void BuildSanaePhases(std::vector<BossPhase>& phases) {
-	// Phase 1：星形开幕。40 步拼出一颗五角星，每步在 5 个环绕方位各放一颗。
-	BossPhase p1(600, 30000, Moves::bossEnter(80.0f), false, 1, 2000);
+	// 复刻《东方风神录》Normal 难度 5 面 Boss 东风谷早苗（3 非符 + 4 符卡，共 7 阶段）。
+	// Phase 1（Boss1，一非）：蓝色五芒星（Boss1Dummy）+ 对转蓝色小玉射线（Boss1_at/at2）。
+	BossPhase p1(2300, 70000, Moves::bossEnter(80.0f), false, 0, 1800);
 	p1.tasks.push_back(BarrageTask(
-		BulletPatterns::Star(162.0f, 100.0f, 0.3f, 0.02f, 1500, 40, 5, BulletStyle::BLUE_),
-		5000, 40, 15));
-	// 50% 血量阈值：触发额外一波环弹，不推进阶段索引、不重置血量。
+		BulletPatterns::Th10Pentagram(175.0f, 2.2f, 0.015f, 1100, 32, +1, BulletStyle::TH10_BALL_BLUE),
+		4800, 32, 22));
+	BarrageTask p1StreamCw(BulletPatterns::Th10CurvedStream(6, 3.0f, 0.016f, 45, +1, BulletStyle::TH10_BALL_BLUE), 340);
+	p1StreamCw.omega = 22.5f;
+	p1StreamCw.dir = 1;
+	p1StreamCw.startDelay = FramesFromMs(400);
+	BarrageTask p1StreamCcw(BulletPatterns::Th10CurvedStream(6, 3.0f, 0.016f, 45, -1, BulletStyle::TH10_BALL_BLUE), 340);
+	p1StreamCcw.omega = 22.5f;
+	p1StreamCcw.dir = -1;
+	p1StreamCcw.startDelay = FramesFromMs(570);
+	p1.tasks.push_back(p1StreamCw);
+	p1.tasks.push_back(p1StreamCcw);
+	// 保留 50% 血量阈值触发器（用于 Stage 3 验收）：追加一波红色环形弹，不重置血量。
 	p1.addTrigger(0.5f, [](Enemy& boss) {
-		BarrageTask extraRing(BulletPatterns::Ring(2.6f, 0, 16, BulletStyle::RED_), 2200);
+		BarrageTask extraRing(BulletPatterns::Ring(2.6f, 0, 16, BulletStyle::TH10_BALL_RED), 2200);
 		extraRing.startDelay = 0;
 		boss.AddTask(extraRing);
 	});
 	phases.push_back(std::move(p1));
 
-	// Phase 2：左右两根风车悬臂，外加低频自机狙。
-	BossPhase p2(600, 45000, Moves::Stay(), true, 1000);
-	p2.spellName = L"秘术「双风车」";
-	BarrageTask leftWindmill(BulletPatterns::Mill(3.0f, 1, BulletStyle::RICE_BULE), 40);
-	leftWindmill.omega = 20.3f;
-	leftWindmill.headingBias = 1.2f;    // 保留旧版每波 +1.2° 的错位
-	leftWindmill.headingJitter = 0.55f; // 再叠一点抖动，打破单悬臂的规则空隙
-	leftWindmill.anchorMode = EmitterAnchor::ENEMY_OFFSET;
-	leftWindmill.offsetX = -200;
-	BarrageTask rightWindmill(BulletPatterns::Mill(3.0f, 1, BulletStyle::RICE_BULE), 40);
-	rightWindmill.omega = 20.3f;
-	rightWindmill.headingBias = 1.2f;
-	rightWindmill.headingJitter = 0.55f;
-	rightWindmill.dir = -1;
-	rightWindmill.anchorMode = EmitterAnchor::ENEMY_OFFSET;
-	rightWindmill.offsetX = 200;
-	p2.tasks.push_back(leftWindmill);
-	p2.tasks.push_back(rightWindmill);
-	p2.tasks.push_back(BarrageTask(BulletPatterns::Aimed(4.0f, 150, 1, BulletStyle::RED_), 800));
+	// Phase 2（BossCard1，符卡 1，spellID=61）：奇迹「白昼客星」
+	BossPhase p2(2400, 70000, Moves::MoveTo(CentralX, TopEdge + 165.0f, 80.0f), true, 61, 1500);
+	p2.spellName = L"奇迹「白昼客星」";
+	p2.spellBonus = 1000000;
+	BarrageTask c1Pentagram(
+		BulletPatterns::Th10Pentagram(185.0f, 1.15f, 0.008f, 950, 3, +1, BulletStyle::TH10_LASER_CYAN),
+		4600, 3, 18);
+	c1Pentagram.omega = 15.0f;
+	BarrageTask c1ScaleCw(BulletPatterns::Th10CurvedStream(8, 2.2f, 0.026f, 55, +1, BulletStyle::TH10_SCALE_CYAN), 520);
+	c1ScaleCw.omega = 7.5f;
+	c1ScaleCw.dir = 1;
+	BarrageTask c1ScaleCcw(BulletPatterns::Th10CurvedStream(8, 2.2f, 0.026f, 55, -1, BulletStyle::TH10_SCALE_CYAN), 520);
+	c1ScaleCcw.omega = 7.5f;
+	c1ScaleCcw.dir = -1;
+	c1ScaleCcw.startDelay = FramesFromMs(260);
+	BarrageTask c1Stars(BulletPatterns::Th10LayeredRing(6, 1, 1.85f, 1.85f, 0.0f, 0.0f, BulletStyle::TH10_STAR_BLUE), 2100);
+	c1Stars.omega = 18.0f;
+	c1Stars.startDelay = FramesFromMs(600);
+	p2.tasks.push_back(c1Pentagram);
+	p2.tasks.push_back(c1ScaleCw);
+	p2.tasks.push_back(c1ScaleCcw);
+	p2.tasks.push_back(c1Stars);
 	phases.push_back(std::move(p2));
 
-	// Phase 3：摆头风车。扫射 1 秒后停顿 200ms 并反向，蓝红两组错开配色。
-	BossPhase p3(600, 45000, Moves::BurstWaypointPatrol({
-		{ LeftEdge + WIDTH * 0.50f, TopEdge + 120.0f },
-		{ LeftEdge + WIDTH * 0.24f, TopEdge + 185.0f },
-		{ LeftEdge + WIDTH * 0.76f, TopEdge + 185.0f }
-		}, 1700, 900, true), false, 0);
-	BarrageTask swingBlue(BulletPatterns::Mill(3.0f, 8, BulletStyle::RICE_BULE), 100, 1, 1000);
-	swingBlue.omega = 8.0f;
-	swingBlue.dir = 1;
-	swingBlue.swingPauseMs = 200;
-	BarrageTask swingRed(BulletPatterns::Mill(3.0f, 8, BulletStyle::RICE_RED), 100, 1, 1000);
-	swingRed.omega = 8.0f;
-	swingRed.dir = -1;
-	swingRed.swingPauseMs = 200;
-	p3.tasks.push_back(swingBlue);
-	p3.tasks.push_back(swingRed);
+	// Phase 3（Boss2，二非）：青/红分层 8 向鳞弹交替扫射（Boss2_at / Boss2_at2）。
+	BossPhase p3(2400, 70000, Moves::BurstWaypointPatrol({
+		{ CentralX, TopEdge + 145.0f },
+		{ LeftEdge + WIDTH * 0.28f, TopEdge + 175.0f },
+		{ LeftEdge + WIDTH * 0.72f, TopEdge + 175.0f }
+		}, 2000, 900, true), false, 0, 1500);
+	BarrageTask p3Cyan(BulletPatterns::Th10LayeredRing(8, 5, 2.2f, 4.1f, 0.0f, 0.019f, BulletStyle::TH10_SCALE_CYAN), 240, 3, 70);
+	p3Cyan.omega = 11.25f;
+	p3Cyan.dir = 1;
+	BarrageTask p3Red(BulletPatterns::Th10LayeredRing(8, 5, 2.7f, 4.7f, 0.0f, -0.019f, BulletStyle::TH10_SCALE_RED), 240, 3, 70);
+	p3Red.omega = 11.25f;
+	p3Red.dir = -1;
+	p3Red.startDelay = FramesFromMs(600);
+	p3.tasks.push_back(p3Cyan);
+	p3.tasks.push_back(p3Red);
 	phases.push_back(std::move(p3));
 
-	// Phase 4：24 向放射 + 两对自机狙。
-	BossPhase p4(600, 45000, Moves::MoveTo(LeftEdge + WIDTH * 0.5f, TopEdge + 180.0f, 80.0f), true, 1000);
-	p4.spellName = L"奇迹「星辰放射」";
-	p4.tasks.push_back(BarrageTask(BulletPatterns::Mill(3.0f, 24, BulletStyle::RICE_BULE), 500));
-	p4.tasks.push_back(BarrageTask(BulletPatterns::Aimed(4.0f, 150, 2, BulletStyle::RED_), 1500));
+	// Phase 4（BossCard2，符卡 2，spellID=65）：开海「割海成路之日」
+	BossPhase p4(2500, 70000, Moves::MoveTo(CentralX, TopEdge + 165.0f, 80.0f), true, 65, 1500);
+	p4.spellName = L"开海「割海成路之日」";
+	p4.spellBonus = 1000000;
+	BarrageTask c2Beams(
+		BulletPatterns::Th10PartingSeaWave(2.2f, 0.045f, 4, 88.0f, BulletStyle::TH10_BEAM_CYAN, BulletStyle::TH10_STAR_GREEN),
+		2200);
+	c2Beams.omega = 12.0f;
+	BarrageTask c2RedWave(
+		BulletPatterns::Th10PartingSeaWave(1.85f, 0.045f, 9, 82.0f, BulletStyle::TH10_SCALE_RED, BulletStyle::TH10_STAR_GREEN),
+		780);
+	c2RedWave.omega = 10.0f;
+	c2RedWave.startDelay = FramesFromMs(300);
+	BarrageTask c2CyanWave(
+		BulletPatterns::Th10PartingSeaWave(1.85f, 0.045f, 8, 86.0f, BulletStyle::TH10_SCALE_CYAN, BulletStyle::TH10_STAR_BLUE),
+		900);
+	c2CyanWave.omega = -10.0f;
+	c2CyanWave.startDelay = FramesFromMs(650);
+	BarrageTask c2Aim(BulletPatterns::Aimed(3.2f, 52, 2, BulletStyle::TH10_STAR_SMALL_CYAN), 1800);
+	p4.tasks.push_back(c2Beams);
+	p4.tasks.push_back(c2RedWave);
+	p4.tasks.push_back(c2CyanWave);
+	p4.tasks.push_back(c2Aim);
 	phases.push_back(std::move(p4));
 
-	// Phase 5：一大一小两颗星的叠加。
-	BossPhase p5(600, 60000, Moves::FlowerPath(
-		{ LeftEdge + WIDTH * 0.5f, TopEdge + 165.0f }, 205.0f, 52.0f, 9000, 5), false, 1000);
-	p5.tasks.push_back(BarrageTask(
-		BulletPatterns::Star(370.0f, 100.0f, 0.5f, 0.02f, 1500, 40, 12, BulletStyle::RED_),
-		5000, 40, 15));
-	p5.tasks.push_back(BarrageTask(
-		BulletPatterns::Star(162.0f, 100.0f, 0.3f, 0.02f, 1500, 40, 5, BulletStyle::BLUE_),
-		5000, 40, 15));
+	// Phase 5（Boss3，三非）：更高速的对转分层 8 向青/红鳞弹（Boss3_at / Boss3_at2）。
+	BossPhase p5(2400, 70000, Moves::BurstWaypointPatrol({
+		{ CentralX, TopEdge + 145.0f },
+		{ LeftEdge + WIDTH * 0.24f, TopEdge + 180.0f },
+		{ LeftEdge + WIDTH * 0.76f, TopEdge + 180.0f }
+		}, 1800, 850, true), false, 0, 1500);
+	BarrageTask p5Cyan(BulletPatterns::Th10LayeredRing(8, 6, 2.3f, 4.6f, 0.0f, -0.022f, BulletStyle::TH10_SCALE_CYAN), 210, 4, 60);
+	p5Cyan.omega = 11.25f;
+	p5Cyan.dir = -1;
+	BarrageTask p5Red(BulletPatterns::Th10LayeredRing(8, 6, 2.9f, 5.2f, 0.0f, 0.022f, BulletStyle::TH10_SCALE_RED), 210, 4, 60);
+	p5Red.omega = 11.25f;
+	p5Red.dir = 1;
+	p5Red.startDelay = FramesFromMs(450);
+	p5.tasks.push_back(p5Cyan);
+	p5.tasks.push_back(p5Red);
 	phases.push_back(std::move(p5));
 
-	// Phase 6：慢速大弹旋转 + 快速小弹旋转。
-	BossPhase p6(800, 45000, Moves::EllipsePatrol(
-		{ LeftEdge + WIDTH * 0.5f, TopEdge + 160.0f }, 175.0f, 48.0f, 7600, PI, false), true, 1000);
-	p6.spellName = L"秘术「双旋流」";
-	BarrageTask spinBig(BulletPatterns::Mill(1.5f, 6, BulletStyle::BLUE_BIG), 350);
-	spinBig.omega = 8.0f;
-	p6.tasks.push_back(spinBig);
-	BarrageTask spinGreen(BulletPatterns::Mill(3.0f, 12, BulletStyle::GREEN_), 100);
-	spinGreen.omega = 15.0f;
-	spinGreen.headingBias = 1.2f;
-	spinGreen.headingJitter = 0.55f;
-	p6.tasks.push_back(spinGreen);
+	// Phase 6（BossCard3，符卡 3，spellID=69）：准备「呼唤神风的星术仪式」
+	BossPhase p6(2600, 70000, Moves::MoveTo(CentralX, TopEdge + 165.0f, 80.0f), true, 69, 1500);
+	p6.spellName = L"准备「呼唤神风的星术仪式」";
+	p6.spellBonus = 1000000;
+	BarrageTask c3RedStar(
+		BulletPatterns::Th10Pentagram(225.0f, 2.3f, 0.015f, 1150, 32, +1, BulletStyle::TH10_BALL_RED),
+		5000, 32, 22);
+	c3RedStar.omega = 18.0f;
+	BarrageTask c3BlueStar(
+		BulletPatterns::Th10Pentagram(155.0f, 2.5f, 0.018f, 1150, 28, -1, BulletStyle::TH10_BALL_BLUE),
+		5000, 28, 24);
+	c3BlueStar.omega = 18.0f;
+	c3BlueStar.startDelay = FramesFromMs(1100);
+	BarrageTask c3StreamCw(BulletPatterns::Th10CurvedStream(6, 2.5f, 0.024f, 50, +1, BulletStyle::TH10_BALL_BLUE), 560);
+	c3StreamCw.omega = 22.5f;
+	c3StreamCw.dir = 1;
+	BarrageTask c3StreamCcw(BulletPatterns::Th10CurvedStream(6, 2.5f, 0.024f, 50, -1, BulletStyle::TH10_BALL_BLUE), 560);
+	c3StreamCcw.omega = 22.5f;
+	c3StreamCcw.dir = -1;
+	c3StreamCcw.startDelay = FramesFromMs(280);
+	p6.tasks.push_back(c3RedStar);
+	p6.tasks.push_back(c3BlueStar);
+	p6.tasks.push_back(c3StreamCw);
+	p6.tasks.push_back(c3StreamCcw);
 	phases.push_back(std::move(p6));
 
-	// Phase 7：风符「双旋翠岚」，两组独立累计角的曲线花瓣。
-	BossPhase p7(750, 42000,
-		[](Enemy* enemy, int timePassed) {
-			enemy->x = CentralX + 150.0f * sin(timePassed * 0.00135f);
-			enemy->y = TopEdge + 165.0f;
-			enemy->motionState = MotionState::MOVING;
-			enemy->fire = true;
-		}, false, 0);
-	BarrageTask bluePetal(BulletPatterns::Petal(2.45f, 10, 0.0105f, 950, +1, BulletStyle::BLUE_), 2300, 6, 85);
-	bluePetal.omega = 11.0f;
-	bluePetal.currentAngle = -11.0f; // 第一发先加 -11+11，正好从 0 度开始。
-	BarrageTask redPetal(BulletPatterns::Petal(2.45f, 10, 0.0105f, 950, -1, BulletStyle::RED_), 2300, 6, 85);
-	redPetal.omega = 11.0f;
-	redPetal.dir = -1;
-	redPetal.currentAngle = 29.0f;   // 同理，首圈落到 +18 度。
-	p7.tasks.push_back(bluePetal);
-	p7.tasks.push_back(redPetal);
-	// 低频镜像风墙只作为阶段提示；左右内沿始终由弹型保留 42px 安全通道。
-	BarrageTask windWall(BulletPatterns::SineWall(2.25f, 0.058f, 10, 88.0f, +1, 0.32f, BulletStyle::GREEN_), 5200);
-	windWall.startDelay = FramesFromMs(1150);
-	p7.tasks.push_back(windWall);
+	// Phase 7（BossCard4，符卡 4，spellID=73）：奇迹「神之风」
+	// Boss 下移至画面中央（TopEdge + 448.0f），发出双向黄色神风米弹螺旋 + 16 向蓝色中玉环。
+	BossPhase p7(3000, 70000, Moves::MoveTo(CentralX, TopEdge + 448.0f, 90.0f), true, 73, 1500);
+	p7.spellName = L"奇迹「神之风」";
+	p7.spellBonus = 1000000;
+	BarrageTask c4WindCw(
+		BulletPatterns::Th10KamikazeSpiral(12, 0.9f, 0.025f, 0.022f, 90, +1, BulletStyle::TH10_RICE_YELLOW),
+		220);
+	c4WindCw.omega = 22.5f;
+	c4WindCw.dir = 1;
+	BarrageTask c4WindCcw(
+		BulletPatterns::Th10KamikazeSpiral(12, 0.9f, 0.025f, 0.022f, 90, -1, BulletStyle::TH10_RICE_YELLOW),
+		220);
+	c4WindCcw.omega = 22.5f;
+	c4WindCcw.dir = -1;
+	c4WindCcw.startDelay = FramesFromMs(270);
+	BarrageTask c4OrbRing(
+		BulletPatterns::Th10LayeredRing(16, 3, 2.1f, 3.3f, 0.0f, 0.065f, BulletStyle::TH10_ORB_BLUE),
+		1280);
+	c4OrbRing.omega = 22.5f;
+	c4OrbRing.startDelay = FramesFromMs(450);
+	p7.tasks.push_back(c4WindCw);
+	p7.tasks.push_back(c4WindCcw);
+	p7.tasks.push_back(c4OrbRing);
 	phases.push_back(std::move(p7));
-
-	// Phase 8：奇迹「星环再定向」，每颗只保存一次自机坐标快照。
-	BossPhase p8(800, 45000, Moves::MoveTo(LeftEdge + WIDTH * 0.5f, TopEdge + 150, 12.0f), true, 1001);
-	p8.spellName = L"奇迹「星环再定向」";
-	BarrageTask brakeRing(BulletPatterns::BrakeRing(3.1f, 30, 950, 0.075f, BulletStyle::BLUE_), 3400, 3, 170);
-	brakeRing.omega = 7.5f;
-	brakeRing.requireHolding = true;
-	p8.tasks.push_back(brakeRing);
-	phases.push_back(std::move(p8));
-
-	// Phase 9：秘术「万华天穹」。红环 700ms、花瓣 1100ms 后启动，和蓝环错开。
-	BossPhase p9(1000, 55000, Moves::FlowerPath(
-		{ LeftEdge + WIDTH * 0.5f, TopEdge + 165.0f }, 185.0f, 45.0f, 7600, 4, PI * 0.5f), true, 1002);
-	p9.spellName = L"秘术「万华天穹」";
-	BarrageTask blueOrbit(BulletPatterns::OrbitRelease(3.15f, 0.045f, 32, 900, +1, 0.20f, BulletStyle::BLUE_), 3000, 2, 150);
-	BarrageTask redOrbit(BulletPatterns::OrbitRelease(2.85f, 0.040f, 24, 1100, -1, 0.16f, BulletStyle::RED_), 3400, 2, 180);
-	redOrbit.startDelay = FramesFromMs(700);
-	BarrageTask finishingPetal(BulletPatterns::Petal(2.15f, 8, 0.0080f, 800, +1, BulletStyle::GREEN_), 4700, 3, 110);
-	finishingPetal.omega = 9.0f;
-	finishingPetal.currentAngle = -9.0f;
-	finishingPetal.startDelay = FramesFromMs(1100);
-	p9.tasks.push_back(blueOrbit);
-	p9.tasks.push_back(redOrbit);
-	p9.tasks.push_back(finishingPetal);
-	phases.push_back(std::move(p9));
 }
 
 EnemySpawnDef MakeSanaeBossSpawn(const StageHooks& hooks) {
@@ -342,7 +369,7 @@ EnemySpawnDef MakeSanaeBossSpawn(const StageHooks& hooks) {
 	sanae.type = eType::boss;
 	sanae.bossSlot = kSanaeBossSlot;
 	sanae.spellcard = hooks.spellcard;
-	sanae.hp = 600;
+	sanae.hp = 2300;
 	sanae.startX = (float)LeftEdge;
 	sanae.startY = (float)TopEdge;
 	sanae.onBossEvent = hooks.onBossEvent;
