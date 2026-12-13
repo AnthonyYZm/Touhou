@@ -1,11 +1,33 @@
 #include "Game.h"
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <thread>
 #include <mmsystem.h>
 #include <iostream>
 #include <utility>
 #pragma comment(lib, "winmm.lib")
+
+namespace {
+	void enableDpiAwareness() {
+		// 优先开启 Per-Monitor v2 DPI 感知，避免高分屏缩放导致全屏尺寸取偏或画面模糊
+		HMODULE user32 = GetModuleHandleW(L"user32.dll");
+		if (user32 != nullptr) {
+			using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
+			auto setCtx = reinterpret_cast<SetDpiCtxFn>(
+				GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+			if (setCtx != nullptr && setCtx(reinterpret_cast<HANDLE>(-4))) {
+				return;
+			}
+			using SetDpiAwareFn = BOOL(WINAPI*)();
+			auto setAware = reinterpret_cast<SetDpiAwareFn>(
+				GetProcAddress(user32, "SetProcessDPIAware"));
+			if (setAware != nullptr) {
+				setAware();
+			}
+		}
+	}
+}
 
 
 int Game::bulletLevel = 1;
@@ -21,9 +43,6 @@ Game::Game() {
 
 	enemyFire = false;
 	bulletLevel = 1;
-	isSpellActive = false;
-	spellAngle = 0.0f;
-	spellRadius = 10.0f;
 	Audio.init();
 	Effects.init();
 	Spell.init();
@@ -40,8 +59,6 @@ Game::Game() {
 
 
 Game::~Game() {
-	ClearSpellBarrages();
-
 	// 清理 AI 控制器
 	if (aiController) {
 		delete aiController;
@@ -61,6 +78,7 @@ Game::~Game() {
 }
 
 void Game::Touhou() {
+	enableDpiAwareness();
 	initgraph(screenWidth, screenHeight);
 	adjustWindow();
 	setbkcolor(WHITE);
@@ -102,6 +120,11 @@ void Game::Touhou() {
 		}
 		frameStats.f3Pressed = f3Down;
 
+		// ESC 边沿触发：局内返回主菜单，主菜单退出全屏窗口
+		const bool escDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+		const bool escEdge = escDown && !escPressed;
+		escPressed = escDown;
+
 		double bgMs = 0.0;
 		double fxMs = 0.0;
 		frameStats.lastBarrMs = 0.0;
@@ -110,12 +133,20 @@ void Game::Touhou() {
 		// 根据当前状态执行不同逻辑
 		switch (currentState) {
 		case GameState::MAIN_MENU:
+			if (escEdge) {
+				PostMessageW(GetHWnd(), WM_CLOSE, 0, 0);
+				break;
+			}
 			HandleMenuInput();
 			DrawMainMenu();
 			break;
 
 		case GameState::NORMAL_PLAY:
 		{
+			if (escEdge) {
+				currentState = GameState::MAIN_MENU;
+				break;
+			}
 			const auto tBg0 = clock::now();
 			BG.update();
 			BG.draw();
@@ -227,20 +258,98 @@ void Game::Touhou() {
 	closegraph();
 }
 
+void Game::updatePresentRect() {
+	HWND hwnd = GetHWnd();
+	RECT rc{};
+	if (hwnd == nullptr || !GetClientRect(hwnd, &rc)) {
+		presentClientW = screenWidth;
+		presentClientH = screenHeight;
+		presentX = 0;
+		presentY = 0;
+		presentW = screenWidth;
+		presentH = screenHeight;
+		return;
+	}
+
+	const int cw = (std::max)(1L, rc.right - rc.left);
+	const int ch = (std::max)(1L, rc.bottom - rc.top);
+	presentClientW = cw;
+	presentClientH = ch;
+
+	const double scale = (std::min)(
+		static_cast<double>(cw) / static_cast<double>(screenWidth),
+		static_cast<double>(ch) / static_cast<double>(screenHeight));
+	presentW = (std::max)(1, static_cast<int>(std::round(static_cast<double>(screenWidth) * scale)));
+	presentH = (std::max)(1, static_cast<int>(std::round(static_cast<double>(screenHeight) * scale)));
+	presentX = (cw - presentW) / 2;
+	presentY = (ch - presentH) / 2;
+}
+
+void Game::mapWindowToGame(int winX, int winY, int& gameX, int& gameY) {
+	if (presentW <= 0 || presentH <= 0) {
+		gameX = winX;
+		gameY = winY;
+		return;
+	}
+	const double gx = static_cast<double>(winX - presentX) * static_cast<double>(screenWidth) / static_cast<double>(presentW);
+	const double gy = static_cast<double>(winY - presentY) * static_cast<double>(screenHeight) / static_cast<double>(presentH);
+	gameX = static_cast<int>(std::floor(gx));
+	gameY = static_cast<int>(std::floor(gy));
+}
+
 void Game::presentScaled() {
 	// 震屏只平移最终输出缓冲，不修改任何游戏对象的碰撞或逻辑坐标。
 	const int sx = Screen.GetShakeOffsetX();
 	const int sy = Screen.GetShakeOffsetY();
-	if ((sx != 0 || sy != 0) && offDC != nullptr) {
-		HDC easxDC = GetImageHDC(NULL);
-		if (easxDC != nullptr) {
-			BitBlt(offDC, 0, 0, screenWidth, screenHeight, easxDC, 0, 0, SRCCOPY);
-			PatBlt(easxDC, 0, 0, screenWidth, screenHeight, BLACKNESS);
-			BitBlt(easxDC, sx, sy, screenWidth, screenHeight, offDC, 0, 0, SRCCOPY);
-		}
+	HDC easxDC = GetImageHDC(NULL);
+	if ((sx != 0 || sy != 0) && offDC != nullptr && easxDC != nullptr) {
+		BitBlt(offDC, 0, 0, screenWidth, screenHeight, easxDC, 0, 0, SRCCOPY);
+		PatBlt(easxDC, 0, 0, screenWidth, screenHeight, BLACKNESS);
+		BitBlt(easxDC, sx, sy, screenWidth, screenHeight, offDC, 0, 0, SRCCOPY);
 	}
 	Screen.DrawOverlays();
-	FlushBatchDraw();
+
+	updatePresentRect();
+	if (!isFullScreen && presentClientW == screenWidth && presentClientH == screenHeight) {
+		FlushBatchDraw();
+		return;
+	}
+
+	HWND hwnd = GetHWnd();
+	if (hwnd == nullptr || easxDC == nullptr) {
+		FlushBatchDraw();
+		return;
+	}
+
+	HDC wndDC = GetDC(hwnd);
+	if (wndDC == nullptr) {
+		FlushBatchDraw();
+		return;
+	}
+
+	// 只对居中有效区域外的四条黑边清黑，避免先清整屏产生闪烁
+	if (presentY > 0) {
+		PatBlt(wndDC, 0, 0, presentClientW, presentY, BLACKNESS);
+	}
+	if (presentY + presentH < presentClientH) {
+		PatBlt(wndDC, 0, presentY + presentH, presentClientW, presentClientH - (presentY + presentH), BLACKNESS);
+	}
+	if (presentX > 0) {
+		PatBlt(wndDC, 0, presentY, presentX, presentH, BLACKNESS);
+	}
+	if (presentX + presentW < presentClientW) {
+		PatBlt(wndDC, presentX + presentW, presentY, presentClientW - (presentX + presentW), presentH, BLACKNESS);
+	}
+
+	if (presentW == screenWidth && presentH == screenHeight) {
+		BitBlt(wndDC, presentX, presentY, presentW, presentH, easxDC, 0, 0, SRCCOPY);
+	} else {
+		SetStretchBltMode(wndDC, COLORONCOLOR);
+		StretchBlt(wndDC, presentX, presentY, presentW, presentH,
+		           easxDC, 0, 0, screenWidth, screenHeight, SRCCOPY);
+	}
+	ReleaseDC(hwnd, wndDC);
+	ValidateRect(hwnd, NULL);
 }
 
 void Game::HandleRound() {
@@ -287,7 +396,9 @@ void Game::HandleRound() {
 	const auto tBarr1 = clock::now();
 	Enemies(worldFrame);
 	const auto tEnemy1 = clock::now();
-	frameStats.lastBarrMs = std::chrono::duration<double, std::milli>(tBarr1 - tBarr0).count();
+	Barr.update(worldFrame, E.getBoss(StageConfig::kSanaeBossSlot));
+	const auto tBarr2 = clock::now();
+	frameStats.lastBarrMs = std::chrono::duration<double, std::milli>((tBarr1 - tBarr0) + (tBarr2 - tEnemy1)).count();
 	frameStats.lastEnemyMs = std::chrono::duration<double, std::milli>(tEnemy1 - tBarr1).count();
 
 	UpdateItems();
@@ -323,6 +434,8 @@ void Game::handleBGM() {
 StageConfig::StageHooks Game::makeStageHooks() {
 	StageConfig::StageHooks hooks;
 	hooks.spellcard = &Spell;
+	hooks.barrage = &Barr;
+	hooks.player = &Hero;
 	hooks.onBossEvent = [this](float x, float y, int id) {
 		if (id == kBossEventSpellStart) {
 			Audio.play(L"spell");
@@ -360,18 +473,9 @@ void Game::HeroControl() {
 	Hero.draw(static_cast<std::int64_t>(worldFrame));
 	Hero.move(static_cast<std::int64_t>(worldFrame));
 
-	static bool xPressed = false;
-	if (GetAsyncKeyState('X') & 0x8000) {
-		if (!xPressed) {
-			if (Hero.tryUseBomb()) {
-				CastSpellCard();
-			}
-			xPressed = true;
-		}
-	}
-	else {
-		xPressed = false;
-	}
+	const bool xDown = (GetAsyncKeyState('X') & 0x8000) != 0;
+	if (xDown && !xPressed) CastSpellCard();
+	xPressed = xDown;
 }
 
 void Game::Bullets() {
@@ -491,7 +595,6 @@ void Game::Barrages() {
 			}
 		}
 	}
-	Barr.update(now);
 }
 
 void Game::Enemies(std::uint64_t frame) {
@@ -564,7 +667,12 @@ void Game::CheckCollision() {
 
 	float heroR = (float)Hero.JudgeR - 1;
 	float bulletR = 6.0f;
-	float barrageR = 5.0f;
+	const auto hitPlayer = [this]() {
+		Hero.hit();
+		Game::Spell.FailBonus();
+		Game::Screen.StartShake(12, 5.0f, 0.0f);
+		Game::Audio.play(L"dead");
+	};
 	auto& enemies = E.getList();
 	auto& bullets = B.bulletList;
 
@@ -595,7 +703,7 @@ void Game::CheckCollision() {
 				continue;
 			}
 			if (checkCircleCollide(bCx, bCy, bulletR, eCx, eCy, enemyR)) {
-				enemy->hp--;
+				if (!enemy->invulnerable) enemy->hp--;
 				b->alive = false; 
 				// 死亡逻辑
 				if (enemy->hp <= 0) {
@@ -646,65 +754,20 @@ void Game::CheckCollision() {
 
 	// 弹幕 vs 自机 
 	if (!Hero.isInvincible()) {
+		constexpr float reimuHalfSize = StageConfig::kPlayerHitHalfSize;
 		for (auto* b : Barr.barrList) {
 			if (!b->isAlive()) continue;
-			// 弹幕判定半径（激光束按朝向做线段最近点判定）
-			float barrCx = b->x;
-			float barrCy = b->y;
-			float barrR = 0.0f;
-			const BulletStyle st = b->getStyle();
-			if (st == BulletStyle::TH10_LASER_CYAN || st == BulletStyle::TH10_BEAM_CYAN) {
-				const float vx = b->getVx();
-				const float vy = b->getVy();
-				const float vLen = std::hypot(vx, vy);
-				const float dx = (vLen > 1e-4f) ? (vx / vLen) : 0.0f;
-				const float dy = (vLen > 1e-4f) ? (vy / vLen) : 1.0f;
-				const float halfLen = (std::max)(8.0f, static_cast<float>(b->getHeight()) * 0.42f);
-				const float proj = (std::clamp)((Hero.x - b->x) * dx + (Hero.y - b->y) * dy, -halfLen, halfLen);
-				barrCx = b->x + dx * proj;
-				barrCy = b->y + dy * proj;
-				barrR = (st == BulletStyle::TH10_BEAM_CYAN) ? 7.0f : 5.0f;
+			if (b->hasBoxHitbox()) {
+				if (!b->hitsBox(Hero.x, Hero.y, reimuHalfSize)) continue;
 			} else {
-				switch (st) {
-				case BulletStyle::RICE_BULE:
-				case BulletStyle::RICE_RED:
-					barrR = 4.5f;
-					break;
-				case BulletStyle::TH10_BALL_BLUE:
-				case BulletStyle::TH10_BALL_RED:
-					barrR = 5.5f;
-					break;
-				case BulletStyle::TH10_SCALE_CYAN:
-				case BulletStyle::TH10_SCALE_RED:
-				case BulletStyle::TH10_RICE_YELLOW:
-				case BulletStyle::TH10_STAR_SMALL_CYAN:
-					barrR = 5.0f;
-					break;
-				case BulletStyle::TH10_STAR_BLUE:
-				case BulletStyle::TH10_STAR_GREEN:
-					barrR = 10.0f;
-					break;
-				case BulletStyle::TH10_ORB_BLUE:
-					barrR = 12.0f;
-					break;
-				case BulletStyle::BLUE_BIG:
-					barrR = 14.0f;
-					break;
-				default:
-					barrR = (std::max)(2.0f, static_cast<float>(b->getWidth()) * 0.5f - 4.0f);
-					break;
-				}
+				const float barrR = StageConfig::GetBulletAppearance(b->getStyle()).hitRadius;
+				if (!checkCircleCollide(Hero.x, Hero.y, heroR, b->x, b->y, barrR)) continue;
 			}
-
-			if (checkCircleCollide(Hero.x, Hero.y, heroR, barrCx, barrCy, barrR)) {
-				Hero.hit();
-				Game::Spell.FailBonus();
-				Game::Screen.StartShake(12, 5.0f, 0.0f);
-				Game::Audio.play(L"dead");
-				b->alive = false;
-				break; 
-			}
+			hitPlayer();
+			b->alive = false;
+			break;
 		}
+		if (!Hero.isInvincible() && Barr.laserHits(Hero.x, Hero.y, reimuHalfSize)) hitPlayer();
 	}
 
 	// 敌人 vs 自机 
@@ -720,54 +783,8 @@ void Game::CheckCollision() {
 			float eR = (float)std::min(e->width, e->height) / 3; 
 
 			if (checkCircleCollide(Hero.x, Hero.y, heroR, eCx, eCy, eR)) {
-				Hero.hit();
-				Game::Spell.FailBonus();
-				Game::Screen.StartShake(12, 5.0f, 0.0f);
-				Game::Audio.play(L"dead");
+				hitPlayer();
 				break;
-			}
-		}
-	}
-
-	// 符卡碰撞逻辑
-	if (isSpellActive && !spellBarrages.empty()) {
-
-		// 符卡弹幕 vs 敌方弹幕
-		for (auto& eb : Barr.barrList) { 
-			if (!eb->alive || eb->isCancelImmune()) continue;
-			float sbx = eb->x - Hero.x;
-			float sby = eb->y - Hero.y;
-			float dist = sbx * sbx + sby * sby;
-
-			if (dist - (spellRadius + 100) * (spellRadius + 100) < 100) {
-				if (eb->alive) {
-					eb->alive = false;
-					Game::Effects.spawn(EffectId::ClearSmall, eb->x, eb->y);
-				}
-			}
-		}
-		
-		// 符卡弹幕 vs 敌人
-		for (auto* enemy : E.getList()) {
-			if (!enemy->isAlive()) continue;
-			float enx = enemy->x - Hero.x;
-			float eny = enemy->y - Hero.y;
-			float dist = enx * enx + eny * eny;
-			if (dist - (spellRadius + 100) * (spellRadius + 100) < 100) {
-				// 造成伤害
-				enemy->hp -= 1;
-				if (enemy->type == eType::boss) {
-					if (enemy->isAlive()) {
-						continue;
-					}
-				}
-				enemy->alive = false;
-				Game::Audio.play(L"break");
-				Game::Effects.spawn(EffectId::Explosion, enemy->x, enemy->y);
-				if (enemy->type == eType::boss) {
-					Game::BG.setMode(BGMode::NORMAL);
-					Game::Spell.End(false);
-				}
 			}
 		}
 	}
@@ -830,72 +847,50 @@ void Game::updateBoss() {
 }
 
 void Game::CastSpellCard() {
-	// 防止重复释放
-	if (isSpellActive) return;
+	if (spellFrame >= 0 || !Hero.tryUseBomb()) return;
+	spellCenter = { Hero.x, Hero.y };
+	spellFrame = 0;
+	Audio.play(L"spell");
+	Spell.StartPlayerCutin();
+	Screen.StartFlash(8, 90.0f);
 
-	// 清理可能存在的残留
-	ClearSpellBarrages();
-
-	isSpellActive = true;
-	spellRadius = 10.0f; // 初始半径
-	spellAngle = 0.0f;  // 初始角度
-	Game::Audio.play(L"spell");
-	Game::Spell.StartPlayerCutin();
-	Game::Screen.StartFlash(8, 90.0f);
-
-	// 只生成 4 个弹幕
-	for (int i = 0; i < 4; ++i) {
-		Barrage* b = new Barrage(Hero.x, Hero.y);
-		b->isFriendly = true; // 标记为友军
-		b->alive = true;
-		spellBarrages.push_back(b);
-	}
-
-	// 开启无敌
+	// Hero.move 在本帧碰撞之后检查无敌截止帧，保留受击时可能更长的无敌时间。
 	Hero.invincible = true;
-	// 设置一个足够长的保底时间，实际结束时间由弹幕飞出屏幕决定
-	Hero.invincibleEnd = static_cast<std::int64_t>(worldFrame) + FramesFromMs(10000);
+	const auto lastFrame = static_cast<std::int64_t>(worldFrame) + StageConfig::SpiritStrike::kFrames - 1;
+	Hero.invincibleEnd = (std::max)(Hero.invincibleEnd, lastFrame);
 }
 
 void Game::UpdateSpellCard() {
-	if (!isSpellActive) return;
-
-	// 更新运动参数
-	spellRadius += 3.5f; // 半径扩大速度 
-	spellAngle += 0.1f;  // 旋转角速度
-
-	float heroCx = Hero.x;
-	float heroCy = Hero.y;
-	bool allOut = true;
-
-	// 更新每个的位置
-	for (int i = 0; i < spellBarrages.size(); ++i) {
-		Barrage* b = spellBarrages[i];
-
-		// 四个弹幕分别偏移 0, 90, 180, 270 度
-		float currentB_Angle = spellAngle + i * (3.14159f / 2.0f);
-
-		// x = 圆心x + 半径 * cos(角度)
-		b->x = heroCx + spellRadius * cos(currentB_Angle) - b->getWidth() / 2;
-		b->y = heroCy + spellRadius * sin(currentB_Angle) - b->getHeight() / 2;
-		b->draw();
-
-		// 检查是否还在屏幕内 (只要有一个在屏幕内，符卡就不算结束)
-		if (b->x > -100 && b->x < WIDTH + 100 && b->y > -100 && b->y < HEIGHT + 100) {
-			allOut = false;
-		}
+	using namespace StageConfig::SpiritStrike;
+	if (spellFrame < 0) return;
+	spellCenter.y -= StageConfig::Pixels(kSpeed);
+	const auto [x, y] = spellCenter;
+	const float radius = StageConfig::Pixels(HitRadius(spellFrame));
+	Barr.drawSpiritStrike(spellCenter, spellFrame);
+	Barr.cancelLasers(x, y, radius);
+	for (auto* bullet : Barr.barrList) {
+		if (!bullet->alive || bullet->isCancelImmune()) continue;
+		if (!checkCircleCollide(x, y, radius, bullet->x, bullet->y, 0)) continue;
+		bullet->alive = false;
+		Effects.spawn(EffectId::ClearSmall, bullet->x, bullet->y);
 	}
-	// 如果半径很大了，且所有弹幕都出界了
-	if (allOut && spellRadius > WIDTH) {
-		isSpellActive = false;
-		Hero.invincible = false; 
-		ClearSpellBarrages();    
+	for (auto* enemy : E.getList()) {
+		if (!enemy->isAlive() || enemy->invulnerable) continue;
+		if (!checkCircleCollide(x, y, radius, enemy->x, enemy->y, 0)) continue;
+		--enemy->hp;
+		if (enemy->type == eType::boss) continue; // Boss 由阶段控制器处理血量归零。
+		enemy->alive = false;
+		Audio.play(L"break");
+		Effects.spawn(EffectId::Explosion, enemy->x, enemy->y);
 	}
+	if (++spellFrame == kFrames) spellFrame = -1;
 }
 
-void Game::ClearSpellBarrages() {
-	for (auto* b : spellBarrages) delete b;
-	spellBarrages.clear();
+void Game::ResetPlayerSpell() {
+	spellFrame = -1;
+	xPressed = false;
+	Hero.invincible = false;
+	Hero.invincibleEnd = 0;
 }
 
 void Game::DrawDebug() {
@@ -919,14 +914,30 @@ void Game::DrawDebug() {
 void Game::adjustWindow() {
 	HWND hwnd = GetHWnd();
 	ImmAssociateContext(hwnd, NULL);
-	int scrW = GetSystemMetrics(SM_CXSCREEN);
-	int scrH = GetSystemMetrics(SM_CYSCREEN);
-	LONG style = GetWindowLong(hwnd, GWL_STYLE);
-	int w = screenWidth;
-	int h = screenHeight;
-	int x = (scrW - w) / 2;
-	int y = (scrH - h) / 2;
-	MoveWindow(hwnd, x, y, w, h, TRUE);
+
+	RECT monRect{ 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+	MONITORINFO mi{};
+	mi.cbSize = sizeof(mi);
+	HMONITOR hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+	if (hMon != nullptr && GetMonitorInfoW(hMon, &mi)) {
+		monRect = mi.rcMonitor;
+	}
+
+	LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_BORDER | WS_DLGFRAME);
+	style |= WS_POPUP | WS_VISIBLE;
+	SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+
+	LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+	exStyle &= ~(WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE);
+	SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
+
+	const int monW = (std::max)(1L, monRect.right - monRect.left);
+	const int monH = (std::max)(1L, monRect.bottom - monRect.top);
+	SetWindowPos(hwnd, HWND_TOP, monRect.left, monRect.top, monW, monH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+
+	isFullScreen = true;
+	updatePresentRect();
 }
 
 void Game::drawUI() {
@@ -1033,13 +1044,16 @@ void Game::HandleMenuInput() {
 
 	ExMessage msg;
 	while (peekmessage(&msg, EM_MOUSE)) {
-		menuCursorX = msg.x;
-		menuCursorY = msg.y;
+		int gameX = 0;
+		int gameY = 0;
+		mapWindowToGame(msg.x, msg.y, gameX, gameY);
+		menuCursorX = gameX;
+		menuCursorY = gameY;
 		if (msg.message != WM_LBUTTONDOWN) {
 			continue;
 		}
-		int mouseX = msg.x;
-		int mouseY = msg.y;
+		int mouseX = gameX;
+		int mouseY = gameY;
 
 		if (mouseX >= btnX && mouseX <= btnX + btnWidth &&
 			mouseY >= btn1Y && mouseY <= btn1Y + btnHeight) {
@@ -1079,14 +1093,14 @@ void Game::InitNormalPlay() {
 		delete item;
 	}
 	items.clear();
-	// 清空符卡弹幕
-	ClearSpellBarrages();
+	ResetPlayerSpell();
 	stageTimeline.Clear();
 	worldFrame = 0;
+	Hero.x = StageConfig::ScreenX(StageConfig::kPlayerStart.x);
+	Hero.y = StageConfig::ScreenY(StageConfig::kPlayerStart.y);
 	InitNormalLevels();
 	// 重置其他状态
 	enemyFire = false;
-	isSpellActive = false;
 	bulletLevel = 1;
 	// 重新初始化背景和音效
 	BG.init();
@@ -1109,12 +1123,11 @@ void Game::InitRLTraining() {
 		delete item;
 	}
 	items.clear();
-	ClearSpellBarrages();
+	ResetPlayerSpell();
 	stageTimeline.Clear();
 	worldFrame = 0;
 
 	enemyFire = false;
-	isSpellActive = false;
 	BG.init();
 	Effects.init();
 	Effects.clear();
@@ -1193,14 +1206,12 @@ void Game::InitAIDemo() {
 		delete item;
 	}
 	items.clear();
-	// 清空符卡弹幕
-	ClearSpellBarrages();
+	ResetPlayerSpell();
 	stageTimeline.Clear();
 	worldFrame = 0;
 	InitAILevel();
 	// 重置状态
 	enemyFire = false;
-	isSpellActive = false;
 	// 初始化背景
 	BG.init();
 	Effects.init();

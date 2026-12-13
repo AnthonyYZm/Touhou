@@ -1,11 +1,36 @@
 #pragma once
 #include "Role.h"
+#include "StageConfig.h"
 #include "FrameClock.h"
-#include "EnemyManager.h"
 
+// 412 和 413 都用一条连续线段表示。长度和宽度保留 ECL 单位，绘制时统一缩放。
+class Laser {
+    using Point = StageConfig::Point;
 
-struct BulletRect {
-	int x, y, w, h;
+public:
+    struct Timing {
+        int warning, expand, hold, fade;
+    };
+
+    static Laser moving(Point source, int type, int color, float angle, float speed,
+                        float length, float maxLength, float range, float width, bool reflectSides = false);
+    static Laser fixed(Point source, int type, int color, float angle, float length,
+                       float maxLength, Timing timing, float width, int flags);
+    bool update(const Role* boss, std::vector<Laser>& reflected);
+    void draw(IMAGE& atlas) const;
+    void drawOrigin() const;
+    bool hits(Point player, float halfSize) const;
+    bool intersects(Point center, float radius) const;
+
+private:
+    Laser(Point source, int type, int color, float angle, float length, float maxLength, float width);
+    Point origin, direction;
+    int script, color;
+    float length, maxLength, width, maxWidth;
+    float speed = 0, range = 0, traveled = 0;
+    int age = 0;
+    Timing timing{};
+    bool stationary = false, follow = false, active = false, reflectSides = false;
 };
 
 // 弹幕管理器，同时也是「一颗子弹」的载体。
@@ -20,23 +45,11 @@ class Barrage : public Role{
 private:
 	BulletTrajectory trajectory;
 	std::int64_t bornFrame = -1; // 仅供组锁定寿命使用；轨迹按实际更新次数推进。
-	static const int darkGreenWidth;
-	static const int darkGreenHeight;
-	static const int riceWidth;
-	static const int riceHeight;
 	bool outBound;
-	static IMAGE mxtsSpell;
-	static IMAGE imgGreen;
-	static IMAGE imgBlue;
-	static IMAGE imgRiceBlue;
-	static IMAGE imgRiceRed;
-	static IMAGE imgBlueBig;
-	static IMAGE imgRed;
-	static IMAGE imgTh10Etama;
-	static IMAGE imgTh10Etama6;
-	static IMAGE imgTh10Etama2;
-	static IMAGE imgTh10Etama3;
-	IMAGE cacheImg;
+	std::vector<Laser> lasers;
+	int animationAge = -1; // -1 表示使用普通出生特效，非负值为 ANM 帧龄。
+	int offscreenFrames = 0;
+	float hitHalfSize = 0;
 	bool isRotated;
 	int rotationBin;
 	static int globalGroupID;
@@ -56,8 +69,6 @@ private:
 
 public:
 
-	bool isFriendly;
-
 	Barrage(float _x = 0, float _y = 0, BulletStyle _style = BulletStyle::GREEN_);
 	~Barrage();
 	void draw() override;
@@ -69,7 +80,11 @@ public:
 	// 组内成员全部离场后由 update() 统一解锁。返回实际生成的子弹数。
 	int SpawnPattern(const ShotPattern& pattern, const EmitContext& ctx, int lockedGroup = -1);
 
-	void update(std::int64_t frame);
+	void SpawnLaser(const Laser& laser);
+	bool laserHits(float x, float y, float halfSize) const;
+	void cancelLasers(float x, float y, float radius);
+	void drawSpiritStrike(StageConfig::Point center, int frame) const;
+	void update(std::int64_t frame, const Role* boss = nullptr);
 	void reset();
 	void clearBarrage();
 	void cancelBarrage(); // 战斗消弹保留免疫弹；整局重置仍使用 clearBarrage。
@@ -77,6 +92,8 @@ public:
 	void warmPool(size_t count);
 	int getPoolSize() const { return (int)freeList.size(); }
 	void collision(std::int64_t frame);
+	bool hasBoxHitbox() const { return animationAge >= 0; }
+	bool hitsBox(float px, float py, float halfSize) const;
 	bool isAlive() const { return alive; }
 	void calRotation();
 	std::vector<Barrage*> barrList;

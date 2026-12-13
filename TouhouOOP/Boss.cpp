@@ -45,17 +45,11 @@ void BossController::enterCurrentPhase(Enemy& enemy) {
     enemy.maxHp = phase.phaseHp;
     enemy.hp = phase.phaseHp;
     phaseLoaded = true;
-    if (phase.isSpellCard && spellcard != nullptr) {
-        spellcard->Start(phase.spellID, phase.spellName, phase.durationFrames, phase.spellBonus);
-    }
-    if (phase.isSpellCard && onEvent) onEvent(enemy.x, enemy.y, kBossEventSpellStart);
 }
 
 void BossController::advancePhase(Enemy& enemy, bool captured) {
-    if (currentPhaseIdx >= 0 && currentPhaseIdx < static_cast<int>(phases.size())
-        && phases[currentPhaseIdx].isSpellCard && spellcard != nullptr) {
-        spellcard->End(captured);
-    }
+    if (spellStarted && spellcard) spellcard->End(captured);
+    spellStarted = false;
     if (onEvent) onEvent(enemy.x, enemy.y, kBossEventPhaseClear);
     enemy.ClearTasks();
     ++currentPhaseIdx;
@@ -113,24 +107,30 @@ void BossController::update(Enemy& enemy, std::int64_t frame) {
         }
     }
 
-    if (moveStartFrame < 0) moveStartFrame = frame;
-    // 移动策略仍以毫秒为参数（见 Movement.h），这里只在边界换算回去。
-    if (enemy.mover) enemy.mover(&enemy, MsFromFrames(frame - moveStartFrame));
-    if (elapsed < (std::max)(0, phase.waitFrames)) enemy.fire = false;
+    enemy.invulnerable = elapsed < phase.invincibleFrames;
+    if (phase.script) {
+        phase.script(enemy, static_cast<int>(elapsed) - phase.entryFrames);
+    } else {
+        if (moveStartFrame < 0) moveStartFrame = frame;
+        if (enemy.mover) enemy.mover(&enemy, MsFromFrames(frame - moveStartFrame));
+        if (elapsed < (std::max)(0, phase.waitFrames)) enemy.fire = false;
+        const float bossMargin = 70.0f;
+        enemy.x = std::clamp(enemy.x, LeftEdge + bossMargin, LeftEdge + WIDTH - bossMargin);
+        enemy.y = std::clamp(enemy.y, TopEdge + 70.0f, TopEdge + HEIGHT * 0.55f);
+    }
 
-    const float bossMargin = 70.0f;
-    enemy.x = (std::max)(LeftEdge + bossMargin, (std::min)(LeftEdge + WIDTH - bossMargin, enemy.x));
-    enemy.y = (std::max)(TopEdge + 70.0f, (std::min)(TopEdge + HEIGHT * 0.55f, enemy.y));
-
-    if (enemy.hp <= 0 || elapsed >= (std::max)(0, phase.durationFrames)) {
+    if (phase.isSpellCard && !spellStarted && elapsed >= phase.spellStartFrame) {
+        spellStarted = true;
+        if (spellcard) spellcard->Start(phase.spellID, phase.spellName, phase.durationFrames, phase.spellBonus);
+        if (onEvent) onEvent(enemy.x, enemy.y, kBossEventSpellStart);
+    }
+    if (enemy.hp <= 0 || elapsed - phase.entryFrames >= (std::max)(0, phase.durationFrames)) {
         advancePhase(enemy, enemy.hp <= 0);
     }
 }
 
 bool BossController::isSpellCardState() const {
-    if (currentPhaseIdx >= 0 && currentPhaseIdx < static_cast<int>(phases.size()))
-        return phases[currentPhaseIdx].isSpellCard;
-    return false;
+    return spellStarted;
 }
 
 int BossController::getPhaseMaxHp() const {
@@ -150,7 +150,8 @@ int BossController::getPhaseTimeLeftFrames() const {
     const int duration = phases[currentPhaseIdx].durationFrames;
     // 阶段尚未锚定时显示满时长。
     if (phaseStartFrame < 0) return (std::max)(0, duration);
-    const std::int64_t remaining = static_cast<std::int64_t>(duration) - (lastFrame - phaseStartFrame);
+    const auto elapsed = lastFrame - phaseStartFrame - phases[currentPhaseIdx].entryFrames;
+    const auto remaining = duration - (std::max<std::int64_t>)(0, elapsed);
     return (remaining > 0) ? static_cast<int>(remaining) : 0;
 }
 

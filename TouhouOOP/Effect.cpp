@@ -1,5 +1,6 @@
 #pragma execution_character_set("utf-8")
 #include "Effect.h"
+#include "StageConfig.h"
 #include <algorithm>
 #include <cmath>
 
@@ -288,7 +289,7 @@ void Spellcard::PortraitAnim::Update() {
 void Spellcard::init() {
 	if (loaded) return;
 	loadimage(&imgReimuSpell, L"resource/other/ReimuSpell.png");
-	loadimage(&imgSanaeSpell, L"resource/th10/face05ct.png");
+	loadimage(&imgSanaeSpell, StageConfig::kSanaePortrait);
 	loadimage(&imgSpellName, L"resource/text/spellcardAttack.png");
 	loadimage(&imgRibbon, L"resource/other/etama3.png");
 	loaded = true;
@@ -329,7 +330,7 @@ void Spellcard::Start(int id, const std::wstring& spellName, int durationFrames,
 	bonusFailed = false;
 	ribbonElapsed = 0;
 
-	bossPortrait.Start(&imgSanaeSpell, 256, 512, FramesFromMs(1500));
+	bossPortrait.Start(&imgSanaeSpell, WIDTH, HEIGHT, FramesFromMs(1500));
 
 	nameStage = 0;
 	nameX = Interp::Constant(static_cast<float>(LeftEdge + WIDTH - 150));

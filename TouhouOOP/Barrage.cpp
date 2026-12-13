@@ -3,10 +3,12 @@
 #include "Game.h"
 
 #include <cstring>
+#include <iterator>
+#include <map>
+#include <tuple>
 
 namespace {
-    // 展开描述符和派生子弹共用同一个存活上限。
-    constexpr size_t kMaxLiveBarrages = 1800;
+    using StageConfig::kMaxLiveBarrages;
     // 弹幕音效节流按真实时间，不随逻辑帧，避免掉帧时音效被压缩。
     constexpr DWORD kBarrageSoundInterval = 80;
     // 锁定弹的强制寿命：18000ms 向上取整到帧。
@@ -29,130 +31,379 @@ namespace {
     }
 }
 
-int const Barrage::darkGreenWidth = 24;
-int const Barrage::darkGreenHeight = 24;
-int const Barrage::riceWidth = 9;
-int const Barrage::riceHeight = 16;
 int Barrage::globalGroupID = 0;
-IMAGE Barrage::imgBlue;
-IMAGE Barrage::imgGreen;
-IMAGE Barrage::imgRiceBlue;
-IMAGE Barrage::imgRiceRed;
-IMAGE Barrage::imgBlueBig;
-IMAGE Barrage::mxtsSpell;
-IMAGE Barrage::imgRed;
-IMAGE Barrage::imgTh10Etama;
-IMAGE Barrage::imgTh10Etama6;
-IMAGE Barrage::imgTh10Etama2;
-IMAGE Barrage::imgTh10Etama3;
 
 namespace {
+    using StageConfig::BulletSheet;
     constexpr int kRotBins = 32;
-    constexpr int kStyleCount = static_cast<int>(BulletStyle::TH10_BEAM_CYAN) + 1;
+    constexpr int kStyleCount = static_cast<int>(BulletStyle::COUNT);
     IMAGE gRotCache[kStyleCount][kRotBins];
     bool gRotReady[kStyleCount][kRotBins] = {};
 
-    bool isRotatingStyle(BulletStyle s) {
-        switch (s) {
-        case BulletStyle::RICE_BULE:
-        case BulletStyle::RICE_RED:
-        case BulletStyle::TH10_SCALE_CYAN:
-        case BulletStyle::TH10_SCALE_RED:
-        case BulletStyle::TH10_RICE_YELLOW:
-        case BulletStyle::TH10_STAR_BLUE:
-        case BulletStyle::TH10_STAR_GREEN:
-        case BulletStyle::TH10_STAR_SMALL_CYAN:
-        case BulletStyle::TH10_LASER_CYAN:
-        case BulletStyle::TH10_BEAM_CYAN:
-            return true;
-        default:
-            return false;
+    static_assert(std::size(StageConfig::kBulletSheetPaths) == static_cast<size_t>(BulletSheet::Count));
+    IMAGE bulletSheets[std::size(StageConfig::kBulletSheetPaths)];
+
+    IMAGE& sheet(BulletSheet id) {
+        return bulletSheets[static_cast<size_t>(id)];
+    }
+
+    // 图集保留预乘透明度。旋转和缩放只在首次遇到该帧、尺寸和朝向时采样。
+    constexpr int kDirectionCount = 128;
+    struct Sprite {
+        int width, height;
+        std::vector<DWORD> pixels;
+    };
+
+    Sprite makeSprite(const StageConfig::BulletAppearance& frame, int direction) {
+        const auto r = frame.rect;
+        const float angle = direction * (2.0f * PI / kDirectionCount);
+        const float c = std::cos(angle), s = std::sin(angle);
+        const int w = frame.drawWidth, h = frame.drawHeight;
+        Sprite sprite{};
+        sprite.width = static_cast<int>(std::ceil(std::abs(c) * w + std::abs(s) * h));
+        sprite.height = static_cast<int>(std::ceil(std::abs(s) * w + std::abs(c) * h));
+        sprite.pixels.resize(sprite.width * sprite.height);
+        IMAGE& atlas = sheet(frame.sheet);
+        const auto* src = GetImageBuffer(&atlas);
+        const int stride = atlas.getwidth();
+        for (int y = 0; y < sprite.height; ++y) {
+            const float dy = y + 0.5f - sprite.height * 0.5f;
+            for (int x = 0; x < sprite.width; ++x) {
+                const float dx = x + 0.5f - sprite.width * 0.5f;
+                const float u = ((c * dx + s * dy) / w + 0.5f) * r.w;
+                const float v = ((c * dy - s * dx) / h + 0.5f) * r.h;
+                if (u < 0 || v < 0 || u >= r.w || v >= r.h) continue;
+                const DWORD pixel = src[(r.y + static_cast<int>(v)) * stride + r.x + static_cast<int>(u)];
+                sprite.pixels[y * sprite.width + x] = pixel;
+            }
+        }
+        return sprite;
+    }
+
+    // 同时缩放两个相隔 16 位的通道，保留预乘的 BGRA 格式。
+    DWORD scaleChannels(DWORD pixel, unsigned factor) {
+        constexpr DWORD mask = 0x00ff00ff;
+        const DWORD rb = ((pixel & mask) * factor >> 8) & mask;
+        const DWORD ga = (((pixel >> 8) & mask) * factor) & (mask << 8);
+        return rb | ga;
+    }
+
+    // ANM 66=1，各颜色通道相加并饱和。
+    void addLight(DWORD& dst, DWORD pixel) {
+        DWORD sum = 0;
+        for (int shift = 0; shift < 24; shift += 8) {
+            const DWORD value = ((pixel >> shift) & 255) + ((dst >> shift) & 255);
+            sum |= (std::min)(255ul, value) << shift;
+        }
+        dst = sum;
+    }
+
+    void drawSprite(const StageConfig::BulletAppearance& frame, int direction, float x, float y) {
+        if (!frame.alpha || !frame.drawWidth || !frame.drawHeight) return;
+        const auto r = frame.rect;
+        IMAGE& atlas = sheet(frame.sheet);
+        if (r.x + r.w > atlas.getwidth() || r.y + r.h > atlas.getheight()) return;
+        // 出生时放大的光晕只缓存 16 个朝向，常态按 128 个方向绘制。
+        if (!frame.rotates) direction = 0;
+        else if (frame.alpha < 255) direction = ((direction + 4) / 8 * 8) % kDirectionCount;
+        auto key = std::make_tuple(frame.sheet, r.x, r.y, r.w, r.h, frame.drawWidth, frame.drawHeight, direction);
+        static std::map<decltype(key), Sprite> cache;
+        auto it = cache.find(key);
+        if (it == cache.end()) it = cache.emplace(key, makeSprite(frame, direction)).first;
+        const auto& sprite = it->second;
+        const int left = static_cast<int>(x) - sprite.width / 2;
+        const int top = static_cast<int>(y) - sprite.height / 2;
+        const int x0 = (std::max)(left, LeftEdge), x1 = (std::min)(left + sprite.width, Right);
+        const int y0 = (std::max)(top, TopEdge), y1 = (std::min)(top + sprite.height, Bottom);
+        if (x0 >= x1 || y0 >= y1) return;
+        auto* buffer = GetImageBuffer();
+        const int stride = getwidth();
+        for (int row = y0; row < y1; ++row) {
+            auto* dst = buffer + row * stride + x0;
+            const auto* src = sprite.pixels.data() + (row - top) * sprite.width + x0 - left;
+            for (int col = x0; col < x1; ++col, ++src, ++dst) {
+                if (!(*src >> 24)) continue;
+                const DWORD pixel = frame.alpha == 255 ? *src : scaleChannels(*src, frame.alpha + 1);
+                if (frame.additive) {
+                    addLight(*dst, pixel);
+                } else {
+                    *dst = pixel + scaleChannels(*dst, 255 - (pixel >> 24));
+                }
+            }
         }
     }
 
-    IMAGE* sheetForStyle(BulletStyle s,
-                         IMAGE& imgGreen, IMAGE& imgBlue, IMAGE& imgRiceBlue,
-                         IMAGE& imgRiceRed, IMAGE& imgRed,
-                         IMAGE& imgEtama, IMAGE& imgEtama6,
-                         IMAGE& imgEtama2, IMAGE& imgEtama3) {
-        switch (s) {
-        case BulletStyle::GREEN_: return &imgGreen;
-        case BulletStyle::BLUE_:
-        case BulletStyle::BLUE_BIG: return &imgBlue;
-        case BulletStyle::RED_: return &imgRed;
-        case BulletStyle::RICE_BULE: return &imgRiceBlue;
-        case BulletStyle::RICE_RED: return &imgRiceRed;
-        case BulletStyle::TH10_BALL_BLUE:
-        case BulletStyle::TH10_BALL_RED:
-        case BulletStyle::TH10_SCALE_CYAN:
-        case BulletStyle::TH10_SCALE_RED:
-        case BulletStyle::TH10_RICE_YELLOW:
-        case BulletStyle::TH10_ORB_BLUE:
-        case BulletStyle::TH10_STAR_SMALL_CYAN:
-            return &imgEtama;
-        case BulletStyle::TH10_STAR_BLUE:
-        case BulletStyle::TH10_STAR_GREEN:
-            return &imgEtama6;
-        case BulletStyle::TH10_LASER_CYAN:
-        case BulletStyle::TH10_BEAM_CYAN:
-            (void)imgEtama2;
-            return &imgEtama3;
-        default: return nullptr;
+    struct Vertex {
+        float x, y, u, v;
+    };
+
+    Vertex edgeAtY(Vertex a, Vertex b, float y) {
+        const float t = (y - a.y) / (b.y - a.y);
+        return {a.x + t * (b.x - a.x), y, a.u + t * (b.u - a.u), a.v + t * (b.v - a.v)};
+    }
+
+    // 只为两小块原图做一次双线性放大。U 限制在裁切区内，V 沿圆周循环。
+    Sprite makeGlowSprite(IMAGE& atlas, BulletRect rect) {
+        const int pitch = atlas.getwidth();
+        if (rect.x + rect.w > pitch || rect.y + rect.h > atlas.getheight()) return {};
+        const auto* pixels = GetImageBuffer(&atlas) + rect.y * pitch + rect.x;
+        constexpr int scale = 8;
+        Sprite result{rect.w * scale, rect.h * scale, {}};
+        result.pixels.resize(result.width * result.height);
+        for (int y = 0; y < result.height; ++y) {
+            const float v = (y + 0.5f) / scale + rect.h - 0.5f;
+            const int row = static_cast<int>(v);
+            const unsigned fy = static_cast<unsigned>((v - row) * 256);
+            for (int x = 0; x < result.width; ++x) {
+                const float u = std::clamp((x + 0.5f) / scale - 0.5f, 0.0f, float(rect.w - 1));
+                const int col = static_cast<int>(u);
+                const unsigned fx = static_cast<unsigned>((u - col) * 256);
+                const auto sampleRow = [&](int line) {
+                    const DWORD* src = pixels + (line % rect.h) * pitch;
+                    return scaleChannels(src[col], 256 - fx) + scaleChannels(src[(std::min)(col + 1, rect.w - 1)], fx);
+                };
+                result.pixels[y * result.width + x] =
+                    scaleChannels(sampleRow(row), 256 - fy) + scaleChannels(sampleRow(row + 1), fy);
+            }
+        }
+        return result;
+    }
+
+    // 光环和星粒每帧都在变形，直接把纹理三角形写到后缓冲，不缓存旋转结果。
+    struct GlowRenderer {
+        const Sprite& texture;
+        DWORD* buffer = GetImageBuffer();
+        int stride = getwidth();
+        DWORD tint = 0xffffff;
+        unsigned opacity = 256;
+
+        void triangle(Vertex a, Vertex b, Vertex c) const {
+            if (a.y > b.y) std::swap(a, b);
+            if (b.y > c.y) std::swap(b, c);
+            if (a.y > b.y) std::swap(a, b);
+            // 用半开区间分配共边上的像素，避免叠加两次产生亮缝。
+            const auto firstPixel = [](float edge) { return static_cast<int>(std::ceil(edge - 0.5f)); };
+            const int top = (std::max)(TopEdge, firstPixel(a.y));
+            const int bottom = (std::min)(Bottom, firstPixel(c.y));
+            for (int y = top; y < bottom; ++y) {
+                const float py = y + 0.5f;
+                Vertex left = edgeAtY(a, c, py);
+                Vertex right = py < b.y ? edgeAtY(a, b, py) : edgeAtY(b, c, py);
+                if (left.x > right.x) std::swap(left, right);
+                const int start = (std::max)(LeftEdge, firstPixel(left.x));
+                const int end = (std::min)(Right, firstPixel(right.x));
+                if (start >= end) continue;
+                const float du = (right.u - left.u) * texture.width / (right.x - left.x);
+                const float dv = (right.v - left.v) * texture.height / (right.x - left.x);
+                float u = left.u * texture.width + (start + 0.5f - left.x) * du;
+                float v = left.v * texture.height + (start + 0.5f - left.x) * dv;
+                for (int x = start; x < end; ++x, u += du, v += dv) {
+                    const int col = std::clamp(static_cast<int>(u), 0, texture.width - 1);
+                    const int row = (std::max)(0, static_cast<int>(v)) % texture.height;
+                    const DWORD light = texture.pixels[row * texture.width + col] & tint;
+                    if (light) addLight(buffer[y * stride + x], scaleChannels(light, opacity));
+                }
+            }
+        }
+    };
+}
+
+void Barrage::drawSpiritStrike(StageConfig::Point center, int frame) const {
+    using namespace StageConfig::SpiritStrike;
+    using StageConfig::Pixels;
+    GdiFlush();
+    static const auto ringTexture = makeGlowSprite(sheet(BulletSheet::Etama3), kRingStrip);
+    static const auto starTexture = makeGlowSprite(sheet(BulletSheet::Etama2), kStarSprite);
+    if (ringTexture.pixels.empty() || starTexture.pixels.empty()) return;
+    GlowRenderer strip{ringTexture}, star{starTexture};
+
+    for (const auto& ring : Rings(frame)) {
+        if (ring.opacity <= 0) continue;
+        strip.tint = ring.purple ? 0xff00ff : 0xffffff;
+        strip.opacity = static_cast<unsigned>(ring.opacity * 256);
+        const float outer = Pixels(ring.radius + ring.width * 0.5f);
+        const float inner = Pixels(ring.radius - ring.width * 0.5f);
+        Vertex prevOuter{}, prevInner{};
+        for (int i = 0; i <= kRingSegments; ++i) {
+            const float t = float(i) / kRingSegments;
+            const float angle = ring.angle + 2 * PI * t;
+            const float c = std::cos(angle), s = std::sin(angle);
+            const Vertex edge{center.x + c * outer, center.y + s * outer, 0, t * kTextureRepeats};
+            const Vertex inside{center.x + c * inner, center.y + s * inner, 1, t * kTextureRepeats};
+            if (i > 0) {
+                strip.triangle(prevOuter, prevInner, edge);
+                strip.triangle(prevInner, edge, inside);
+            }
+            prevOuter = edge;
+            prevInner = inside;
         }
     }
 
-    void drawSizeForStyle(BulletStyle s, const BulletRect& r, int& dstX, int& dstY) {
-        switch (s) {
-        case BulletStyle::RICE_BULE:
-        case BulletStyle::RICE_RED:
-            dstX = (int)(r.w * 1.2f); dstY = (int)(r.h * 1.2f);
-            break;
-        case BulletStyle::BLUE_BIG:
-            dstX = (int)(r.w * 1.5f); dstY = (int)(r.h * 1.5f);
-            break;
-        case BulletStyle::TH10_BALL_BLUE:
-        case BulletStyle::TH10_BALL_RED:
-            dstX = 24; dstY = 24;
-            break;
-        case BulletStyle::TH10_SCALE_CYAN:
-        case BulletStyle::TH10_SCALE_RED:
-            dstX = 24; dstY = 21;
-            break;
-        case BulletStyle::TH10_RICE_YELLOW:
-            dstX = 22; dstY = 19;
-            break;
-        case BulletStyle::TH10_ORB_BLUE:
-        case BulletStyle::TH10_STAR_BLUE:
-        case BulletStyle::TH10_STAR_GREEN:
-            dstX = 46; dstY = 46;
-            break;
-        case BulletStyle::TH10_STAR_SMALL_CYAN:
-            dstX = 22; dstY = 22;
-            break;
-        case BulletStyle::TH10_LASER_CYAN:
-            dstX = 20; dstY = 128;
-            break;
-        case BulletStyle::TH10_BEAM_CYAN:
-            dstX = 28; dstY = 160;
-            break;
-        default:
-            dstX = r.w; dstY = r.h;
-            break;
+    for (const auto& particle : Stars()) {
+        const int age = frame - particle.birth;
+        if (age < 0) break;
+        if (age >= particle.lifetime) continue;
+        const float remaining = 1.0f - float(age) / particle.lifetime;
+        const float scale = remaining * remaining;
+        const float travel = kStarTravel * (1 - scale);
+        const auto pos = center.offset(particle.direction, Pixels(kRadius + (particle.outward ? travel : -travel)));
+        const float half = Pixels(kStarSprite.w * particle.scale * scale) * 0.5f;
+        const float angle = particle.rotation + particle.spin * age;
+        const float c = half * std::cos(angle), s = half * std::sin(angle);
+        const Vertex topLeft{pos.x - c + s, pos.y - s - c, 0, 0};
+        const Vertex topRight{pos.x + c + s, pos.y + s - c, 1, 0};
+        const Vertex bottomLeft{pos.x - c - s, pos.y - s + c, 0, 1};
+        const Vertex bottomRight{pos.x + c - s, pos.y + s + c, 1, 1};
+        star.tint = particle.outward ? 0xff0000 : 0x0000ff;
+        star.triangle(topLeft, topRight, bottomLeft);
+        star.triangle(topRight, bottomLeft, bottomRight);
+    }
+}
+
+Laser::Laser(Point source, int type, int color, float angle, float length, float maxLength, float width)
+    : origin(source), direction{std::cos(angle), std::sin(angle)}, script(StageConfig::BulletScript(type, color)), color(color),
+      length(length), maxLength(maxLength), width(width), maxWidth(width) {}
+
+Laser Laser::moving(Point source, int type, int color, float angle, float speed,
+                    float length, float maxLength, float range, float width, bool reflectSides) {
+    Laser beam(source, type, color, angle, length, maxLength, width);
+    beam.speed = speed;
+    beam.range = range;
+    beam.reflectSides = reflectSides;
+    beam.traveled = length > 0 ? 0.01f : 0.0f;
+    return beam;
+}
+
+Laser Laser::fixed(Point source, int type, int color, float angle, float length,
+                   float maxLength, Timing timing, float width, int flags) {
+    Laser beam(source, type, color, angle, length, maxLength, width);
+    beam.stationary = true;
+    beam.follow = (flags & 1) != 0;
+    beam.timing = timing;
+    beam.width = 2;
+    return beam;
+}
+
+bool Laser::update(const Role* boss, std::vector<Laser>& reflected) {
+    const int frame = age++;
+    if (stationary) {
+        if (follow && boss) origin = StageConfig::FromScreen(boss->x, boss->y);
+        if (length < maxLength) length = (std::min)(maxLength, length + 8);
+        const int expand = frame - timing.warning;
+        const int hold = expand - timing.expand;
+        const int fade = hold - timing.hold;
+        if (fade >= timing.fade) return false;
+        active = expand >= 0 && fade < 0 && length > 16;
+        if (expand <= 0) width = 2;
+        else if (hold < 0) width = maxWidth * expand / timing.expand;
+        else if (fade < 0) width = maxWidth;
+        else width = maxWidth * (1.0f - static_cast<float>(fade) / timing.fade);
+        return true;
+    }
+
+    // 433 + 409(0x08000000, 1)：先检查本帧移动前的前端，原束继续出界。
+    if (reflectSides) {
+        const float x = origin.x + direction.x * length;
+        if (x < -StageConfig::kHalfFieldWidth || x >= StageConfig::kHalfFieldWidth) {
+            reflectSides = false;
+            Laser child = *this;
+            child.origin = {x, origin.y + direction.y * length};
+            child.direction.x = -direction.x;
+            child.age = 0;
+            child.length = child.traveled = 0;
+            child.active = false;
+            reflected.push_back(child);
+        }
+    }
+    // 0x41d3d0 先伸长，达到上限后才推进尾端。射程从起始点量到前端。
+    if (length < maxLength) {
+        length = (std::min)(maxLength, length + speed);
+    } else {
+        traveled += speed;
+        origin.x += direction.x * speed;
+        origin.y += direction.y * speed;
+        if (range > 0 && traveled + length > range) {
+            maxLength = length = range - traveled;
+            if (length <= 0) return false;
+        }
+    }
+    active = length > 16 && width > 3;
+    const auto outside = [this](Point p) {
+        return p.x < -StageConfig::kHalfFieldWidth - width || p.x >= StageConfig::kHalfFieldWidth + width
+            || p.y < -width || p.y >= StageConfig::kFieldHeight + width;
+    };
+    const Point tip{origin.x + direction.x * length, origin.y + direction.y * length};
+    return frame < 30 || !outside(origin) || !outside(tip);
+}
+
+bool Laser::hits(Point player, float halfSize) const {
+    if (!active) return false;
+    const float dx = player.x - origin.x, dy = player.y - origin.y;
+    const float along = dx * direction.x + dy * direction.y;
+    const float across = dy * direction.x - dx * direction.y;
+    const float hitWidth = width < 32 ? width * 0.5f : width - (width + 16) / (stationary ? 3 : 2);
+    return along >= 0.1f * length - halfSize && along <= 0.9f * length + halfSize
+        && std::abs(across) <= hitWidth * 0.5f + halfSize;
+}
+
+bool Laser::intersects(Point center, float radius) const {
+    const float dx = center.x - origin.x, dy = center.y - origin.y;
+    const float along = std::clamp(dx * direction.x + dy * direction.y, 0.0f, length);
+    return std::hypot(dx - along * direction.x, dy - along * direction.y) <= radius + width * 0.5f;
+}
+
+void Laser::draw(IMAGE& atlas) const {
+    if (length <= 0 || width <= 0 || !atlas.getwidth()) return;
+    const auto rect = StageConfig::GetLaserRect(script);
+    if (!rect.w || rect.x + rect.w > atlas.getwidth() || rect.y + rect.h > atlas.getheight()) return;
+    // 0x41d7c0 以贴图底边中心为原点。按扫描线裁出光束覆盖的区域，避免每束切换 GDI 矩阵。
+    const float w = StageConfig::Pixels(width), h = StageConfig::Pixels(length);
+    const float ox = StageConfig::ScreenX(origin.x), oy = StageConfig::ScreenY(origin.y);
+    const float endX = ox + h * direction.x, endY = oy + h * direction.y;
+    const float padX = std::abs(direction.y) * w * 0.5f, padY = std::abs(direction.x) * w * 0.5f;
+    const float left = (std::max)(float(LeftEdge), (std::min)(ox, endX) - padX);
+    const float right = (std::min)(float(Right), (std::max)(ox, endX) + padX);
+    const int top = (std::max)(TopEdge, static_cast<int>(std::floor((std::min)(oy, endY) - padY)));
+    const int bottom = (std::min)(Bottom, static_cast<int>(std::ceil((std::max)(oy, endY) + padY)));
+    if (left >= right || top >= bottom) return;
+    const int stride = getwidth(), pitch = atlas.getwidth();
+    auto* dst = GetImageBuffer();
+    const auto* src = GetImageBuffer(&atlas) + rect.y * pitch + rect.x;
+    const float du = -direction.y * rect.w / w, dv = -direction.x * rect.h / h;
+    for (int y = top; y < bottom; ++y) {
+        const float dy = y + 0.5f - oy;
+        float x0 = left, x1 = right;
+        if (std::abs(direction.y) > 0.001f) {
+            const float center = ox + dy * direction.x / direction.y;
+            const float half = w * 0.5f / std::abs(direction.y);
+            x0 = (std::max)(x0, center - half);
+            x1 = (std::min)(x1, center + half);
+        }
+        const int start = static_cast<int>(x0), end = static_cast<int>(std::ceil(x1));
+        const float dx = start + 0.5f - ox;
+        float u = (0.5f + (dy * direction.x - dx * direction.y) / w) * rect.w;
+        float v = (1.0f - (dx * direction.x + dy * direction.y) / h) * rect.h;
+        for (int x = start; x < end; ++x, u += du, v += dv) {
+            if (u < 0 || v < 0 || u >= rect.w || v >= rect.h) continue;
+            const DWORD pixel = src[static_cast<int>(v) * pitch + static_cast<int>(u)];
+            if (!(pixel >> 24)) continue;
+            auto& target = dst[y * stride + x];
+            target = pixel + scaleChannels(target, 255 - (pixel >> 24));
         }
     }
 }
 
+void Laser::drawOrigin() const {
+    if (stationary || traveled > 0 || age == 0) return;
+    const auto frame = StageConfig::GetLaserOriginFrame(color, age);
+    drawSprite(frame, (age % 16) * (kDirectionCount / 16),
+               StageConfig::ScreenX(origin.x), StageConfig::ScreenY(origin.y));
+}
+
 Barrage::Barrage(float _x, float _y, BulletStyle _style) : Role(_x, _y) {
-    if (imgGreen.getwidth() == 0) loadimage(&imgGreen, L"resource/barrage/mid_bullet_darkGreen.png");
-    if (imgBlue.getwidth() == 0) loadimage(&imgBlue, L"resource/barrage/blue_bullet.png");
-    if (imgRiceBlue.getwidth() == 0) loadimage(&imgRiceBlue, L"resource/barrage/rice_bullet.png");
-    if (imgRiceRed.getwidth() == 0) loadimage(&imgRiceRed, L"resource/barrage/rice_bullet.png");
-    if (mxtsSpell.getwidth() == 0) loadimage(&mxtsSpell, L"resource/barrage/etama_big.png");
-    if (imgRed.getwidth() == 0) loadimage(&imgRed, L"resource/barrage/red_bullet.png");
-    if (imgTh10Etama.getwidth() == 0) loadimage(&imgTh10Etama, L"resource/th10/etama.png");
-    if (imgTh10Etama6.getwidth() == 0) loadimage(&imgTh10Etama6, L"resource/th10/etama6.png");
-    if (imgTh10Etama2.getwidth() == 0) loadimage(&imgTh10Etama2, L"resource/th10/etama2.png");
-    if (imgTh10Etama3.getwidth() == 0) loadimage(&imgTh10Etama3, L"resource/th10/etama3.png");
+    for (size_t i = 0; i < std::size(bulletSheets); ++i) {
+        if (bulletSheets[i].getwidth() == 0) loadimage(&bulletSheets[i], StageConfig::kBulletSheetPaths[i]);
+    }
 
     resetForReuse(_x, _y, _style);
 }
@@ -180,6 +431,15 @@ int Barrage::SpawnPattern(const ShotPattern& pattern, const EmitContext& ctx, in
         const SpawnDesc d = pattern.At(i, ctx);
         Barrage* bullet = acquire(d.x, d.y, d.style);
         bullet->trajectory.Start(d, { d.angle, d.speed });
+        if (d.bulletType >= 0) {
+            // 0x4067d0，默认射手 flags=0x203，interrupt 7 从出射点后退四帧。
+            bullet->animationAge = 0;
+            // 0x406d10 在出生时就分派 409，0x407078 写入越界倒计时。
+            bullet->offscreenFrames = d.offscreenFrames;
+            bullet->hitHalfSize = StageConfig::BulletHalfSize(d.bulletType);
+            bullet->x -= 4 * bullet->trajectory.vx;
+            bullet->y -= 4 * bullet->trajectory.vy;
+        }
         bullet->alive = true;
         bullet->groupID = lockedGroup;
         bullet->lock = lockedGroup >= 0;
@@ -187,7 +447,7 @@ int Barrage::SpawnPattern(const ShotPattern& pattern, const EmitContext& ctx, in
         // 由轨迹在运动中自己触发重绘，这里跳过以省掉一次无意义的 GDI 调用。
         if (bullet->trajectory.vx != 0.0f || bullet->trajectory.vy != 0.0f) bullet->calRotation();
         barrList.push_back(bullet);
-        spawnBarrageEffectSampled(i, d.x, d.y);
+        if (d.bulletType < 0) spawnBarrageEffectSampled(i, d.x, d.y);
         ++emitted;
     }
     if (emitted > 0) {
@@ -198,6 +458,9 @@ int Barrage::SpawnPattern(const ShotPattern& pattern, const EmitContext& ctx, in
 
 void Barrage::reset() {
     bornFrame = -1;
+    animationAge = -1;
+    offscreenFrames = 0;
+    hitHalfSize = 0;
     trajectory = {};
 }
 
@@ -206,7 +469,7 @@ void Barrage::resetForReuse(float _x, float _y, BulletStyle _style) {
     x = _x; y = _y; style = _style;
     hp = 0;
     alive = fire = lock = false;
-    outBound = isFriendly = pooled = false;
+    outBound = pooled = false;
     groupID = -1;
     // 位图可以复用，旋转状态不能从上一颗弹继承。
     isRotated = false;
@@ -240,42 +503,27 @@ void Barrage::warmPool(size_t count) {
 }
 
 BulletRect Barrage::getRect(BulletStyle s) {
-    switch (s) {
-    case BulletStyle::GREEN_: return { 0, 0, darkGreenWidth, darkGreenHeight };
-    case BulletStyle::BLUE_: return { 0, 0, darkGreenWidth, darkGreenHeight };
-    case BulletStyle::RICE_BULE: return { 100, 0, riceWidth, riceHeight };
-    case BulletStyle::RICE_RED: return { 36, 0, riceWidth, riceHeight };
-    case BulletStyle::RED_: return { 0, 0, darkGreenWidth, darkGreenHeight };
-    case BulletStyle::BLUE_BIG: return { 0, 0, (int)(darkGreenWidth * 1.5f), (int)(darkGreenWidth * 1.5f) };
-    case BulletStyle::TH10_BALL_BLUE: return { 96, 48, 16, 16 };
-    case BulletStyle::TH10_BALL_RED: return { 32, 48, 16, 16 };
-    case BulletStyle::TH10_SCALE_CYAN: return { 96, 97, 16, 14 };
-    case BulletStyle::TH10_SCALE_RED: return { 32, 97, 16, 14 };
-    case BulletStyle::TH10_RICE_YELLOW: return { 192, 65, 16, 14 };
-    case BulletStyle::TH10_ORB_BLUE: return { 97, 209, 30, 30 };
-    case BulletStyle::TH10_STAR_BLUE: return { 97, 1, 30, 30 };
-    case BulletStyle::TH10_STAR_GREEN: return { 161, 1, 30, 30 };
-    case BulletStyle::TH10_STAR_SMALL_CYAN: return { 113, 129, 14, 14 };
-    case BulletStyle::TH10_LASER_CYAN: return { 48, 0, 14, 128 };
-    case BulletStyle::TH10_BEAM_CYAN: return { 0, 0, 14, 128 };
-    default: return { 0, 0, darkGreenWidth, darkGreenHeight };
-    }
+    return StageConfig::GetBulletAppearance(s).rect;
 }
 
 int Barrage::getWidth() const {
-    int dw = 0, dh = 0;
-    drawSizeForStyle(style, getRect(style), dw, dh);
-    return dw;
+    return StageConfig::GetBulletAppearance(style).drawWidth;
 }
+
 int Barrage::getHeight() const {
-    int dw = 0, dh = 0;
-    drawSizeForStyle(style, getRect(style), dw, dh);
-    return dh;
+    return StageConfig::GetBulletAppearance(style).drawHeight;
 }
 
 void Barrage::calRotation() {
-    if (!isRotatingStyle(style)) {
+    const auto appearance = StageConfig::GetBulletAppearance(style);
+    if (!appearance.rotates) {
         isRotated = false;
+        return;
+    }
+    if (animationAge >= 0) {
+        const float angle = std::atan2(trajectory.vy, trajectory.vx) + PI / 2;
+        rotationBin = static_cast<int>(std::round(angle * (kDirectionCount / (2.0f * PI))) + kDirectionCount)
+                    % kDirectionCount;
         return;
     }
 
@@ -285,9 +533,8 @@ void Barrage::calRotation() {
         return;
     }
 
-    IMAGE* imgPtr = sheetForStyle(style, imgGreen, imgBlue, imgRiceBlue, imgRiceRed, imgRed,
-                                  imgTh10Etama, imgTh10Etama6, imgTh10Etama2, imgTh10Etama3);
-    if (imgPtr == nullptr || imgPtr->getwidth() == 0) return;
+    IMAGE* imgPtr = &sheet(appearance.sheet);
+    if (imgPtr->getwidth() == 0) return;
 
     // 旋转位图只在朝向改变到另一个 11.25° 的格子时才重画，并按 (BulletStyle, bin) 全局共享。
     const float angle = atan2(trajectory.vy, trajectory.vx);
@@ -296,7 +543,7 @@ void Barrage::calRotation() {
     rotationBin = bin;
 
     if (!gRotReady[sIdx][bin]) {
-        const BulletRect r = getRect(style);
+        const BulletRect r = appearance.rect;
         const float theta = PI / 2.0f - static_cast<float>(bin) * (PI / 16.0f);
         const int side = (std::max)(r.w, r.h);
         IMAGE squareImg(side, side);
@@ -323,26 +570,22 @@ void Barrage::calRotation() {
 }
 
 void Barrage::draw() {
-    if (isFriendly) {
-        const int drawW = 200;
-        const int drawH = 200;
-        putimagePNG((int)(x - drawW / 2), (int)(y - drawH / 2), 256, 256, &mxtsSpell, 0, 0, drawW, drawH);
-        return;
-    }
-
-    // update() 会保留边界外一圈生命周期缓冲；激光片段较长，放宽裁剪边距以免提前消失。
-    const float renderMargin = (style == BulletStyle::TH10_LASER_CYAN || style == BulletStyle::TH10_BEAM_CYAN) ? 140.0f : 44.0f;
+    const float renderMargin = 44.0f;
     if (x < LeftEdge - renderMargin || x > Right + renderMargin ||
         y < TopEdge - renderMargin || y > Bottom + renderMargin) {
         return;
     }
 
-    BulletRect r = getRect(style);
-    int dstX = r.w;
-    int dstY = r.h;
-    drawSizeForStyle(style, r, dstX, dstY);
-
-    if (isRotated) {
+    const auto frame = StageConfig::GetBulletFrame(style, animationAge);
+    if (frame.sheet == BulletSheet::Count) return;
+    if (animationAge >= 0) {
+        drawSprite(frame, rotationBin, x, y);
+        return;
+    }
+    const BulletRect r = frame.rect;
+    const int dstX = frame.drawWidth;
+    const int dstY = frame.drawHeight;
+    if (frame.rotates && isRotated) {
         const int sIdx = static_cast<int>(style);
         if (sIdx >= 0 && sIdx < kStyleCount && rotationBin >= 0 && rotationBin < kRotBins && gRotReady[sIdx][rotationBin]) {
             IMAGE& rotImg = gRotCache[sIdx][rotationBin];
@@ -358,13 +601,9 @@ void Barrage::draw() {
         }
     }
 
-    IMAGE* imgPtr = sheetForStyle(style, imgGreen, imgBlue, imgRiceBlue, imgRiceRed, imgRed,
-                                  imgTh10Etama, imgTh10Etama6, imgTh10Etama2, imgTh10Etama3);
-    if (style == BulletStyle::BLUE_BIG) {
-        r.w = darkGreenWidth; r.h = darkGreenHeight;
-    }
-    if (imgPtr != nullptr && imgPtr->getwidth() > 0) {
-        putimagePNG((int)(x - dstX / 2), (int)(y - dstY / 2), r.w, r.h, imgPtr, r.x, r.y, dstX, dstY);
+    IMAGE& image = sheet(frame.sheet);
+    if (image.getwidth() > 0) {
+        putimagePNG((int)(x - dstX / 2), (int)(y - dstY / 2), r.w, r.h, &image, r.x, r.y, dstX, dstY, frame.alpha);
     }
 }
 
@@ -380,6 +619,13 @@ void Barrage::move(std::int64_t frame) {
 // 轨迹按 Step 的调用次数推进，不读绝对帧号，所以掉帧也不会跳步。
 TrajectoryStep Barrage::advance(std::int64_t frame) {
     if (bornFrame < 0) bornFrame = frame;
+    // 0x406240 在半速移动之后读取 ANM 变量 10000。第 8 帧末变量置位，
+    // 第 9 帧完成最后一次半速移动，随后同帧推进速度变换和正常移动。
+    if (animationAge >= 0 && ++animationAge <= StageConfig::kBulletBirthFrames + 1) {
+        x += trajectory.vx * 0.5f;
+        y += trajectory.vy * 0.5f;
+        if (animationAge <= StageConfig::kBulletBirthFrames) return {};
+    }
     const BulletBounds bounds = { LeftEdge, TopEdge, Right, Bottom };
     const TrajectoryStep result = trajectory.Step(x, y, bounds);
     alive = result.alive;
@@ -389,6 +635,15 @@ TrajectoryStep Barrage::advance(std::int64_t frame) {
 }
 
 void Barrage::collision(std::int64_t frame) {
+    if (animationAge >= 0) {
+        if (animationAge <= offscreenFrames) return;
+        const auto p = StageConfig::FromScreen(x, y);
+        const auto r = getRect(style);
+        if (p.x < -StageConfig::kHalfFieldWidth - r.w * 0.5f || p.x >= StageConfig::kHalfFieldWidth + r.w * 0.5f ||
+            p.y < -64 - r.h * 0.5f || p.y >= StageConfig::kFieldHeight + r.h * 0.5f)
+            alive = false;
+        return;
+    }
     const float margin = 80.0f;
     if (x < LeftEdge - margin || x > Right + margin || y < TopEdge - margin || y > Bottom + margin) {
         outBound = true;
@@ -400,10 +655,33 @@ void Barrage::collision(std::int64_t frame) {
     }
 }
 
+bool Barrage::hitsBox(float px, float py, float halfSize) const {
+    return animationAge > StageConfig::kBulletBirthFrames && std::abs(x - px) <= hitHalfSize + halfSize
+        && std::abs(y - py) <= hitHalfSize + halfSize;
+}
+
+void Barrage::SpawnLaser(const Laser& laser) {
+    if (lasers.size() < StageConfig::kMaxLasers) lasers.push_back(laser);
+}
+
+bool Barrage::laserHits(float x, float y, float halfSize) const {
+    const auto player = StageConfig::FromScreen(x, y);
+    for (const auto& laser : lasers) {
+        if (laser.hits(player, halfSize / StageConfig::kScale)) return true;
+    }
+    return false;
+}
+
+void Barrage::cancelLasers(float x, float y, float radius) {
+    const auto center = StageConfig::FromScreen(x, y);
+    lasers.erase(std::remove_if(lasers.begin(), lasers.end(), [&](const Laser& beam) {
+        return beam.intersects(center, radius / StageConfig::kScale);
+    }), lasers.end());
+}
+
 // 每帧的弹幕总调度。顺序有明确依赖，不能随意调换：
 //
-//   ① 只推进「本帧开始时已存在」的子弹：originalCount 是快照，本帧新生的子弹出
-//      不会在出生当帧就位移，画面上一律从下一逻辑帧开始动。
+//   ① 本帧敌机发射的弹已在 originalCount 内，当帧推进。分裂产生的子弹从下帧开始推进。
 //   ② 先 advance 再 collision：轨迹先算出新位置，才谈得上判越界。
 //   ③ 分裂请求只收集不立即生成：SpawnDesc 先攒进 children，等回收完再统一发射，
 //      否则会在遍历途中扩容 barrList。
@@ -411,7 +689,12 @@ void Barrage::collision(std::int64_t frame) {
 //   ⑤ recycleDead 先归还父弹再展开子弹：父弹腾出的存活名额可以立刻被子弹复用，
 //      也保证 kMaxLiveBarrages 这个硬上限统计的是真实在场数量。
 //   ⑥ 最后统一绘制：只有这一处调用 draw()，子弹因此在出生当帧就是可见的。
-void Barrage::update(std::int64_t frame) {
+void Barrage::update(std::int64_t frame, const Role* boss) {
+    std::vector<Laser> reflected;
+    lasers.erase(std::remove_if(lasers.begin(), lasers.end(), [&](Laser& beam) {
+        return !beam.update(boss, reflected);
+    }), lasers.end());
+    for (const auto& beam : reflected) SpawnLaser(beam);
     std::set<int> groupsInside;
     std::vector<SpawnDesc> children;
     const size_t originalCount = barrList.size();
@@ -442,6 +725,12 @@ void Barrage::update(std::int64_t frame) {
         const ShotPattern pattern(child);
         SpawnPattern(pattern, EmitContext{}, -1);
     }
+    // 先提交本帧的 GDI 底图，再把光束和弹幕混合到 EasyX 后缓冲。
+    GdiFlush();
+    for (const auto& laser : lasers) {
+        laser.draw(sheet(BulletSheet::Etama));
+        laser.drawOrigin();
+    }
     for (auto* b : barrList) if (!b->outBound) b->draw();
 }
 
@@ -465,11 +754,13 @@ void Barrage::recycleDead() {
 // Boss 换阶段时的消弹：只标记死亡再统一回收，不直接 delete，
 // 这样带 cancelImmune 的子弹（例如转阶段后仍需延续的演出弹）可以留下来。
 void Barrage::cancelBarrage() {
+    lasers.clear();
     for (auto* b : barrList) if (b && !b->isCancelImmune()) b->alive = false;
     recycleDead();
 }
 
 void Barrage::clearBarrage() {
+    lasers.clear();
     while (!barrList.empty()) {
         Barrage* b = barrList.back();
         barrList.pop_back();

@@ -28,10 +28,14 @@ struct BossPhase {
     int phaseHp = 0;                    // 本阶段独立生命值
     int durationFrames = 0;             // 阶段最长存活时间，帧
     int waitFrames = 0;                 // 阶段开始后禁止开火的演出时间，帧
+    int entryFrames = 0;                 // 入场期间暂停阶段倒计时
+    int invincibleFrames = 0;            // 从入场首帧计起，抵挡自机射击和符卡
+    std::function<void(Enemy&, int)> script; // 按逻辑帧驱动移动及独立发射器
     MoveStrategy moveLogic;             // 阶段内的独立移动脚本
     std::vector<BarrageTask> tasks;     // 进入阶段时复制到敌人实例的发射任务
     std::vector<PhaseTrigger> triggers; // 阶段内血量阈值回调（最多 4 个）
     int spellID = 0;                    // 阶段对应的符卡编号
+    int spellStartFrame = 0;            // 从阶段首帧到宣告符卡的延迟
     bool isSpellCard = false;           // 是否显示符卡状态
     std::wstring spellName;             // 符卡名文本
     int spellBonus = 100000;            // 符卡基础奖励分
@@ -62,6 +66,7 @@ private:
     std::int64_t lastFrame;
     std::uint32_t lastStrategyVersion;
     bool phaseLoaded;
+    bool spellStarted = false;
     BossPhaseEvent onEvent;
     Spellcard* spellcard;
 

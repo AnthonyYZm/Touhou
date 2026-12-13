@@ -104,7 +104,7 @@ float ringAngle(float degrees, int index, int count) {
 
 // ── ShotPattern ────────────────────────────────────────────────────────────
 
-ShotPattern::ShotPattern(const SpawnDesc& d) : count(d.count), whole(d) {}
+ShotPattern::ShotPattern(const SpawnDesc& d) : count(d.count * d.layers), whole(d) {}
 
 ShotPattern::ShotPattern(int count, std::function<SpawnDesc(int, const EmitContext&)> fn)
     : count(count), fn(std::move(fn)) {}
@@ -123,9 +123,10 @@ SpawnDesc ShotPattern::At(int index, const EmitContext& ctx) const {
     // 整次齐射共用一个描述：按 aim/angleStep/layers 摆放，角度以「开火瞬间指向
     // 目标的角度」为基准。随机布局需要可变状态，这里用本对象私有的伪随机序列。
     const float aimAngle = std::atan2(whole.aimY - whole.y, whole.aimX - whole.x);
-    const ShotVelocity v = PatternVelocity(whole, index, 0, aimAngle, layoutRandom);
+    const int ways = (std::max)(1, whole.count);
+    const ShotVelocity v = PatternVelocity(whole, index % ways, index / ways, aimAngle, layoutRandom);
     SpawnDesc d = whole;
-    d.count = 1;
+    d.count = d.layers = 1;
     d.angle = v.angle;
     d.speed = v.speed;
     return d;
@@ -345,11 +346,10 @@ ShotPattern OrbitRelease(float speed, float angularSpeed, int count, int orbitMs
     });
 }
 
-ShotPattern Th10Pentagram(float starRadius, float releaseSpeed, float turnRate,
-                          int holdMs, int totalSteps, int dir, BulletStyle style) {
+ShotPattern Pentagram(float starRadius, float releaseSpeed, float turnRate,
+                      int holdMs, int totalSteps, int dir, BulletStyle style) {
     const std::int64_t holdFrames = FramesFromMs(holdMs);
     const float sign = (dir >= 0) ? 1.0f : -1.0f;
-    const bool isBeam = (style == BulletStyle::TH10_LASER_CYAN || style == BulletStyle::TH10_BEAM_CYAN);
     const StarVertex pStart = getStarVertex(0, starRadius);
     const StarVertex pEnd = getStarVertex(2, starRadius);
     const float edx = pEnd.x - pStart.x;
@@ -363,9 +363,7 @@ ShotPattern Th10Pentagram(float starRadius, float releaseSpeed, float turnRate,
         nx = -nx;
         ny = -ny;
     }
-    const float baseOutAngle = isBeam
-        ? std::atan2(uy, ux)
-        : std::atan2(ny * 0.75f + sign * uy * 0.25f, nx * 0.75f + sign * ux * 0.25f);
+    const float baseOutAngle = std::atan2(ny * 0.75f + sign * uy * 0.25f, nx * 0.75f + sign * ux * 0.25f);
 
     return lockedPattern(5, [=](int i, const EmitContext& c) {
         const int steps = (std::max)(1, totalSteps);
@@ -389,8 +387,8 @@ ShotPattern Th10Pentagram(float starRadius, float releaseSpeed, float turnRate,
     });
 }
 
-ShotPattern Th10LayeredRing(int ways, int layers, float minSpeed, float maxSpeed,
-                            float angleOffsetRad, float layerAngleStepRad, BulletStyle style) {
+ShotPattern LayeredRing(int ways, int layers, float minSpeed, float maxSpeed,
+                        float angleOffsetRad, float layerAngleStepRad, BulletStyle style) {
     const int safeWays = (std::max)(1, ways);
     const int safeLayers = (std::max)(1, layers);
     return ShotPattern(safeWays * safeLayers, [=](int i, const EmitContext& c) {
@@ -403,8 +401,8 @@ ShotPattern Th10LayeredRing(int ways, int layers, float minSpeed, float maxSpeed
     });
 }
 
-ShotPattern Th10CurvedStream(int ways, float speed, float turnRatePerFrame,
-                             int turnFrames, int dir, BulletStyle style) {
+ShotPattern CurvedStream(int ways, float speed, float turnRatePerFrame,
+                         int turnFrames, int dir, BulletStyle style) {
     const int safeWays = (std::max)(1, ways);
     const float turn = turnRatePerFrame * ((dir >= 0) ? 1.0f : -1.0f);
     return ShotPattern(safeWays, [=](int i, const EmitContext& c) {
@@ -416,33 +414,8 @@ ShotPattern Th10CurvedStream(int ways, float speed, float turnRatePerFrame,
     });
 }
 
-ShotPattern Th10PartingSeaWave(float speed, float accel, int rows, float gapHalfWidth,
-                               BulletStyle scaleStyle, BulletStyle starStyle) {
-    const int safeRows = (std::max)(1, rows);
-    return ShotPattern(safeRows * 2, [=](int i, const EmitContext& c) {
-        const int row = i / 2;
-        const bool rightSide = (i % 2) != 0;
-        const float u = (safeRows > 1) ? static_cast<float>(row) / static_cast<float>(safeRows - 1) : 0.0f;
-        const float laneCenterX = LeftEdge + WIDTH * 0.5f + std::sin(c.heading * (pi / 180.0f)) * 55.0f;
-        const float dist = gapHalfWidth + u * (WIDTH * 0.36f);
-        const float startX = (std::clamp)(laneCenterX + (rightSide ? dist : -dist),
-                                          static_cast<float>(LeftEdge) + 12.0f,
-                                          static_cast<float>(Right) - 12.0f);
-        const float startY = TopEdge + 40.0f + u * 260.0f;
-        const float spread = 0.24f * (1.0f - 0.5f * u);
-        const float angle = pi * 0.5f + (rightSide ? spread : -spread);
-        const BulletStyle st = (row % 3 == 0) ? starStyle : scaleStyle;
-
-        SpawnDesc d = shot(startX, startY, angle, speed + u * 0.6f, st);
-        if (accel != 0.0f) {
-            d.program = { Xform::Accelerate(accel, FramesFromMs(1100)) };
-        }
-        return d;
-    });
-}
-
-ShotPattern Th10KamikazeSpiral(int arms, float startSpeed, float accel,
-                               float turnRatePerFrame, int accelFrames, int dir, BulletStyle style) {
+ShotPattern KamikazeSpiral(int arms, float startSpeed, float accel,
+                           float turnRatePerFrame, int accelFrames, int dir, BulletStyle style) {
     const int safeArms = (std::max)(1, arms);
     const float sign = (dir >= 0) ? 1.0f : -1.0f;
     const int frames = (std::max)(1, accelFrames);
@@ -603,6 +576,12 @@ TrajectoryStep BulletTrajectory::Step(float& x, float& y, const BulletBounds& bo
             if (!result.alive) return result;
             break;
         case XformKind::ChildPattern: break;
+        case XformKind::BrakeRelaunch:
+            ReadVelocity();
+            brakeStartSpeed = speed;
+            remaining[i] = op.n + 1;
+            active |= 1u << i;
+            break;
         default:
             // 位置轨迹在激活时就先把自身坐标系对齐到当前位置，
             // 这样即使 n == 0（零帧环绕）紧接着就要 Release，切线方向也已经就绪。
@@ -628,6 +607,16 @@ TrajectoryStep BulletTrajectory::Step(float& x, float& y, const BulletBounds& bo
         const Xform& op = program[i];
         switch (op.kind) {
         case XformKind::Hold: hold = true; break;
+        case XformKind::BrakeRelaunch:
+            // 0x407780 在 t == n 当帧就以新速度积分，下一帧再取后继指令。
+            if (remaining[i] == 1) {
+                SetPolar(angle + op.b, op.a);
+                result.orientSprite = true;
+            } else {
+                const int t = op.n + 1 - remaining[i];
+                SetPolar(angle, brakeStartSpeed - brakeStartSpeed * t / op.n);
+            }
+            break;
         case XformKind::Brake:
             ReadVelocity();
             SetPolar(angle, (std::max)(0.0f, speed - op.a));

@@ -43,12 +43,12 @@ class Game {
 	Bullet B;
 
 	std::vector<Item*> items; // 场上掉落道具
-	std::vector<Barrage*> spellBarrages; // 符卡阶段独立弹幕对象
-	bool isSpellActive; // 自机符卡是否正在运行
-	float spellRadius; // 自机符卡当前扩张半径
-	float spellAngle; // 自机符卡当前旋转角度
+	StageConfig::Point spellCenter; // 灵击中心，屏幕坐标
+	int spellFrame = -1;
+	bool xPressed = false;
 
 	bool isFullScreen = false;
+	bool escPressed = false;
 	std::wstring currentBGM;
 
 	// 状态机相关
@@ -80,11 +80,19 @@ class Game {
 	};
 	FrameStats frameStats;
 
-	// 离屏缓冲区（固定游戏分辨率，用于缩放输出）
+	// 离屏缓冲区与等比缩放呈现区域缓存
 	HDC     offDC   = nullptr;
 	HBITMAP offBmp  = nullptr;
 	HBITMAP offOld  = nullptr;
+	int     presentClientW = screenWidth;
+	int     presentClientH = screenHeight;
+	int     presentX = 0;
+	int     presentY = 0;
+	int     presentW = screenWidth;
+	int     presentH = screenHeight;
 
+	// 计算窗口等比缩放后的居中目标区域
+	void updatePresentRect();
 	// 将窗口坐标映射到游戏逻辑坐标（用于菜单鼠标判断）
 	void mapWindowToGame(int winX, int winY, int& gameX, int& gameY);
 	// 每帧将离屏缓冲等比缩放输出到窗口
@@ -116,7 +124,7 @@ public:
 	void Enemies(std::uint64_t frame);
 	void CastSpellCard();
 	void UpdateSpellCard();
-	void ClearSpellBarrages();
+	void ResetPlayerSpell();
 	void handleBGM();
 	void adjustWindow();
 	void drawUI();

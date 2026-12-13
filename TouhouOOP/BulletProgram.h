@@ -31,18 +31,21 @@
 
 // 子弹外观。放在这里而不是 Barrage.h，是因为 SpawnDesc 要按外观描述子弹出射。
 enum class BulletStyle {
-	GREEN_, BLUE_, RED_, RICE_BULE, RICE_RED, BLUE_BIG,
-	TH10_BALL_BLUE,
-	TH10_BALL_RED,
-	TH10_SCALE_CYAN,
-	TH10_SCALE_RED,
-	TH10_RICE_YELLOW,
-	TH10_ORB_BLUE,
-	TH10_STAR_BLUE,
-	TH10_STAR_GREEN,
-	TH10_STAR_SMALL_CYAN,
-	TH10_LASER_CYAN,
-	TH10_BEAM_CYAN
+	GREEN_, BLUE_, RED_, RICE_BLUE, RICE_RED, BLUE_BIG,
+	BALL_BLUE,
+	BALL_RED,
+	SCALE_CYAN,
+	SCALE_RED,
+	RICE_YELLOW,
+	ORB_BLUE,
+	STAR_BLUE,
+	STAR_GREEN,
+	STAR_SMALL_CYAN,
+	ANIM_18,
+	ANIM_25,
+	RICE_CYAN,
+	RICE_GREEN,
+	COUNT
 };
 
 // 一次齐射的角度排布方式。仅在「用 SpawnDesc 直接描述整个齐射」时生效
@@ -65,6 +68,7 @@ enum class XformKind : std::uint8_t {
     TurnBy,            // 每帧偏转 a 弧度，持续 n 帧；曲线弹用
     AimAt,             // 朝出生瞬间快照的目标点转向，不持续追踪玩家
     Brake,             // 每帧减速 a，最低减到 0，持续 n 帧
+    BrakeRelaunch,     // 409/0x40 先线性减速 n 帧，第 n+1 帧按相对角度改速
     Orbit,             // 绕圆心做极坐标运动：a 是每帧角增量，b 是每帧半径增量
     Release,           // 沿当前轨迹的切线方向甩出，速率取 a
     Sine,              // 以 a 为振幅、b 为角频率的横向摆动，同时保持前进
@@ -99,6 +103,9 @@ struct Xform {
     static constexpr Xform TurnBy(float radiansPerFrame, int frames) { return { XformKind::TurnBy, false, 0, frames, radiansPerFrame }; }
     static constexpr Xform AimAt() { return { XformKind::AimAt }; }
     static constexpr Xform Brake(float delta, int frames = Forever) { return { XformKind::Brake, false, 0, frames, delta }; }
+    static constexpr Xform BrakeRelaunch(int frames, float newSpeed, float turn = 0) {
+        return { XformKind::BrakeRelaunch, false, 0, frames, newSpeed, turn };
+    }
     static constexpr Xform Orbit(float radiansPerFrame, float growth, int frames) { return { XformKind::Orbit, false, 0, frames, radiansPerFrame, growth }; }
     static constexpr Xform Release(float speed) { return { XformKind::Release, false, 0, 0, speed }; }
     static constexpr Xform Sine(float amplitude, float frequency, int frames = Forever) { return { XformKind::Sine, false, 0, frames, amplitude, frequency }; }
@@ -135,6 +142,8 @@ struct SpawnDesc {
     float originOffsetX = 0, originOffsetY = 0, phase = 0; // 环绕/正弦用的圆心偏移与初相
     float initialOrbitRadius = -1;   // >=0 时首条 Orbit 直接采用该半径，不再由位置反推
     bool cancelImmune = false;       // true 时不受 cancelBarrage（Boss 换阶段消弹）影响
+    int bulletType = -1;             // op 402 指定的索引，选择 ANM 出生时序和原作判定框
+    int offscreenFrames = 10;        // op 409/0x2000 可在出生时覆盖默认越界宽限
     bool reverseOrder = false;       // 反转整圈的排布顺序
 };
 
@@ -223,6 +232,7 @@ private:
     std::array<int, kBulletProgramSize> remaining{}; // 每条指令各自的剩余帧数或碰壁次数
     unsigned pc = 0;        // 下一条待取指令
     unsigned active = 0;    // 正在生效的指令位图
+    float brakeStartSpeed = 0;
     float speed = 0, angle = 0, aimX = 0, aimY = 0;
     float originX = 0, originY = 0, radius = 0, phase = 0, travelled = 0;
     float sineX = 0, sineY = 0;             // 正弦轨迹的基准线，避免逐帧累加漂移
@@ -278,25 +288,20 @@ ShotPattern SineWall(float speed, float frequency, int perSide, float amplitude,
 ShotPattern OrbitRelease(float speed, float angularSpeed, int count, int orbitMs, int dir,
                          float radiusGrowth, BulletStyle style);
 
-// 东方风神录 5 面 Boss 早苗专用弹型：
 // 五芒星轨迹（沿五角星边分 totalSteps 步采样，每步对称发射 5 颗并短暂滞留后偏转展开）。
-ShotPattern Th10Pentagram(float starRadius, float releaseSpeed, float turnRate,
-                          int holdMs, int totalSteps, int dir, BulletStyle style);
+ShotPattern Pentagram(float starRadius, float releaseSpeed, float turnRate,
+                      int holdMs, int totalSteps, int dir, BulletStyle style);
 
 // 多层同心环形弹（Boss2 / Boss3 分层鳞弹、神之风 16 向中玉环）。
-ShotPattern Th10LayeredRing(int ways, int layers, float minSpeed, float maxSpeed,
-                            float angleOffsetRad, float layerAngleStepRad, BulletStyle style);
+ShotPattern LayeredRing(int ways, int layers, float minSpeed, float maxSpeed,
+                        float angleOffsetRad, float layerAngleStepRad, BulletStyle style);
 
-// 定向弯曲螺旋流（Boss1 / 开昼客星 / 星术仪式对转弯曲射线）。
-ShotPattern Th10CurvedStream(int ways, float speed, float turnRatePerFrame,
-                             int turnFrames, int dir, BulletStyle style);
-
-// 开海「割海成路之日」摩西分海波浪弹幕（左右分海通道 + 鳞弹/大星弹交替加速下压）。
-ShotPattern Th10PartingSeaWave(float speed, float accel, int rows, float gapHalfWidth,
-                               BulletStyle scaleStyle, BulletStyle starStyle);
+// 定向弯曲螺旋流（星术仪式的对转弯曲射线）。
+ShotPattern CurvedStream(int ways, float speed, float turnRatePerFrame,
+                         int turnFrames, int dir, BulletStyle style);
 
 // 奇迹「神之风」神风米弹螺旋（短暂停顿后同步加速与偏转，形成对称双旋风）。
-ShotPattern Th10KamikazeSpiral(int arms, float startSpeed, float accel,
-                               float turnRatePerFrame, int accelFrames, int dir, BulletStyle style);
+ShotPattern KamikazeSpiral(int arms, float startSpeed, float accel,
+                           float turnRatePerFrame, int accelFrames, int dir, BulletStyle style);
 
 } // namespace BulletPatterns

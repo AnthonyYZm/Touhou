@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 #include "Enemy.h"
 #include "Boss.h"
+#include "StageConfig.h"
 
 #include <utility>
 
@@ -9,7 +10,7 @@ int const Enemy::normalHeight = 27;
 int const Enemy::elfWidth = 64;
 int const Enemy::elfHeight = 50;
 int const Enemy::bossWidth = 64;
-int const Enemy::bossHeight = 60;
+int const Enemy::bossHeight = 64;
 IMAGE Enemy::img;
 bool Enemy::resLoaded = false;
 IMAGE Enemy::sanae;
@@ -37,7 +38,7 @@ std::map<eType, float> Enemy::speedMap = {
 Enemy::Enemy(float _x, float _y, int _hp) : Role(_x, _y, _hp) {
 	if (!resLoaded) {
 		loadimage(&img, L"resource/enemy/enemy.png");
-		loadimage(&sanae, L"resource/other/stg5enm.png");
+		loadimage(&sanae, StageConfig::kSanaeSprite);
 		resLoaded = true;
 	}
     hp = (_hp > 0) ? _hp : 1;
@@ -115,7 +116,8 @@ void Enemy::draw() {
         spellAngle += 6.0f;
         if (spellAngle >= 360.0f) spellAngle -= 360.0f;
         HDC hDC = GetImageHDC(NULL);
-        int savedDC = SaveDC(hDC); 
+        int savedDC = SaveDC(hDC);
+        IntersectClipRect(hDC, LeftEdge, TopEdge, Right, Bottom);
         SetGraphicsMode(hDC, GM_ADVANCED);
 
         XFORM xForm;
@@ -144,28 +146,25 @@ void Enemy::draw() {
         RestoreDC(hDC, savedDC);
     }
    
-    te2 = te1 + 1; // 占位，真正的帧号在 move(frame) 里刷新
     IMAGE* currentImg = &img;
-
-    // 确定图源和剪裁坐标 (sx, sy)
     if (type == eType::boss) {
         currentImg = &sanae;
-		texWidth = bossWidth;
-		texHeight = bossHeight;
-        // Row
-        int currentRow = 0;
-        if (actionState == 1) currentRow = 1;
-        else if (actionState == 2) currentRow = 2;
-        // Col
-        int maxFrames = (currentRow == 2) ? 3 : 4;
-        sx = (row % maxFrames) * texWidth; 
-        sy = currentRow * texHeight;       
+        // stgenm05.anm 0 待机，1/2 移动，5 施法。施法帧高 80，向上偏移 8。
+        const int age = static_cast<int>(te2 - te1);
+        const bool cast = actionState == 2;
+        texWidth = bossWidth;
+        texHeight = cast ? 80 : bossHeight;
+        sx = (actionState == 0 ? (age / 7) % 4 : (std::min)(age / 4, cast ? 2 : 3)) * texWidth;
+        sy = actionState * 64;
+        width = static_cast<int>(std::round(StageConfig::Pixels(static_cast<float>(texWidth))));
+        height = static_cast<int>(std::round(StageConfig::Pixels(static_cast<float>(texHeight))));
     }
     int drawX = (int)(x - width / 2.0f);
     int drawY = (int)(y - height / 2.0f);
+    if (type == eType::boss && actionState == 2) drawY -= (int)StageConfig::Pixels(8);
     putimagePNG(drawX, drawY, texWidth, texHeight, currentImg, sx, sy, width, height);
 
-    if (te2 - te1 > IntervalFramesFromMs(80)) {
+    if (type != eType::boss && te2 - te1 > IntervalFramesFromMs(80)) {
         int maxF = (frame == 0) ? 4 : frame; 
         row = (row + 1) % maxF;
         te1 = te2;

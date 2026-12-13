@@ -1,10 +1,120 @@
 #pragma execution_character_set("utf-8")
 #include "StageConfig.h"
+#include "Barrage.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace StageConfig {
+
+BulletAppearance::BulletAppearance(BulletSheet sheet, BulletRect rect, float scale, float radius,
+                                   bool rotates, bool additive)
+    : sheet(sheet), rect(rect), hitRadius(radius), rotates(rotates), additive(additive) {
+    // 旧米弹的尺寸向下取整，图集弹按最近像素绘制。
+    const auto scaled = [sheet, scale](int size) {
+        const float pixels = size * scale;
+        return static_cast<int>(sheet == BulletSheet::Rice ? pixels : std::round(pixels));
+    };
+    drawWidth = scaled(rect.w);
+    drawHeight = scaled(rect.h);
+    if (radius == 0) hitRadius = (std::max)(2.0f, drawWidth * 0.5f - 4.0f);
+}
+
+// 图集、裁切、绘制比例、圆形判定半径和朝向。脚本弹另查方形判定表。
+BulletAppearance GetBulletAppearance(BulletStyle style) {
+    using Sheet = BulletSheet;
+    switch (style) {
+    case BulletStyle::GREEN_:          return {Sheet::Green,  {0, 0, 24, 24},     1.0f, 0};
+    case BulletStyle::BLUE_:           return {Sheet::Blue,   {0, 0, 24, 24},     1.0f, 0};
+    case BulletStyle::RED_:            return {Sheet::Red,    {0, 0, 24, 24},     1.0f, 0};
+    case BulletStyle::RICE_BLUE:       return {Sheet::Rice,   {100, 0, 9, 16},    1.2f, 4.5f, true};
+    case BulletStyle::RICE_RED:        return {Sheet::Rice,   {36, 0, 9, 16},     1.2f, 4.5f, true};
+    case BulletStyle::BLUE_BIG:        return {Sheet::Blue,   {0, 0, 36, 36},     1.5f, 14};
+    case BulletStyle::BALL_BLUE:       return {Sheet::Etama,  {96, 32, 16, 16},   kScale, 5.5f};
+    case BulletStyle::BALL_RED:        return {Sheet::Etama,  {32, 32, 16, 16},   kScale, 5.5f};
+    case BulletStyle::SCALE_CYAN:      return {Sheet::Etama,  {96, 97, 16, 14},   kScale, 5, true};
+    case BulletStyle::SCALE_RED:       return {Sheet::Etama,  {32, 97, 16, 14},   kScale, 5, true};
+    case BulletStyle::RICE_YELLOW:     return {Sheet::Etama,  {192, 65, 16, 14},  kScale, 5, true};
+    case BulletStyle::RICE_CYAN:       return {Sheet::Etama,  {96, 65, 16, 14},   kScale, 5, true};
+    case BulletStyle::RICE_GREEN:      return {Sheet::Etama,  {160, 65, 16, 14},  kScale, 5, true};
+    case BulletStyle::ORB_BLUE:        return {Sheet::Etama6, {96, 32, 32, 32},   kScale, 12};
+    case BulletStyle::STAR_BLUE:       return {Sheet::Etama6, {97, 1, 30, 30},    kScale, 10, true};
+    case BulletStyle::STAR_GREEN:      return {Sheet::Etama6, {161, 1, 30, 30},   kScale, 10, true};
+    case BulletStyle::STAR_SMALL_CYAN: return {Sheet::Etama,  {113, 129, 14, 14}, kScale, 5, true};
+    case BulletStyle::ANIM_18:         return {Sheet::Etama2, {1, 177, 30, 30},   kScale, 0, true, true};
+    case BulletStyle::ANIM_25:         return {Sheet::Etama2, {1, 145, 30, 30},   kScale, 0, true, true};
+    default:                           return {Sheet::Count,  {0, 0, 24, 24},     1.0f, 0};
+    }
+}
+
+static BulletRect glowRect(int color) {
+    static constexpr int column[] = {0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 7};
+    if (color < 0 || color >= static_cast<int>(std::size(column))) return {};
+    return {1 + 32 * column[color], 209, 30, 30};
+}
+
+BulletAppearance GetBulletFrame(BulletStyle style, int age) {
+    auto frame = GetBulletAppearance(style);
+    if (frame.sheet == BulletSheet::Count) return frame;
+    const bool animated = style == BulletStyle::ANIM_18 || style == BulletStyle::ANIM_25;
+    if (age >= 0 && age < kBulletBirthFrames) {
+        // bullet.anm 中断 7，透明度线性增加，缩放按模式 4 二次减速。
+        const float t = static_cast<float>(age) / kBulletBirthFrames;
+        const float remaining = (1 - t) * (1 - t);
+        const bool orb = style == BulletStyle::ORB_BLUE;
+        const float scale = animated || orb ? 1 + 4 * remaining : 0.5f + 2.5f * remaining;
+        if (orb) {
+            frame.rect = {97, 161, 30, 30};
+        } else if (!animated) {
+            frame.sheet = BulletSheet::Etama;
+            frame.rect = glowRect(frame.rect.x / 16);
+        }
+        frame.drawWidth = frame.drawHeight = static_cast<int>(std::round(Pixels(frame.rect.w * scale)));
+        frame.rotates = animated;
+        frame.alpha = static_cast<std::uint8_t>(255 * t);
+    } else if (animated && age >= kBulletBirthFrames) {
+        frame.rect.x += 32 * (((age - kBulletBirthFrames) / 3) % 4);
+    } else if (style == BulletStyle::BLUE_BIG) {
+        // 大蓝弹沿用小蓝弹的 24×24 贴图，绘制尺寸由上表决定。
+        frame.rect = GetBulletAppearance(BulletStyle::BLUE_).rect;
+    }
+    return frame;
+}
+
+// 一符和二符的激光分别取普通态 sprite 70 和 150，沿长度方向拉伸。
+BulletRect GetLaserRect(int script) {
+    if (script >= 96 && script < 112) return {(script - 96) * 16, 65, 16, 14};
+    if (script >= 176 && script < 192) return {(script - 176) * 16 + 1, 129, 14, 14};
+    return {};
+}
+
+// 0x41c966 另取 259 + color，发射点每两帧交替缩放，前八帧淡入。
+BulletAppearance GetLaserOriginFrame(int color, int age) {
+    BulletAppearance frame{BulletSheet::Etama, glowRect(color),
+                           Pixels(age % 2 ? 1.5f : 0.5f), 0, true, true};
+    frame.alpha = static_cast<std::uint8_t>(255 * (std::min)(age, 8) / 8);
+    return frame;
+}
+
+// 0x406ba2 与激光初始化都按 0x474170[type] + color 取 bullet.anm 脚本号。
+int BulletScript(int type, int color) {
+    static constexpr int base[] = {
+        0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 275, 283,
+        291, 299, 307, 347, 373, 315, 323, 331, 339, 240, 48, 374, 243
+    };
+    if (type < 0 || type >= static_cast<int>(std::size(base)) || color < 0) return -1;
+    return base[type] + color;
+}
+
+// 0x4741e0 存放的是判定框的整边长。0x4266b0 分别比较 x、y 两个分量。
+float BulletHalfSize(int type) {
+    static constexpr int size[] = {
+        4, 6, 6, 4, 4, 4, 4, 4, 4, 0, 4, 6, 10, 8, 8, 8, 8, 28, 6, 10, 8, 8, 8, 6, 4, 6, 4
+    };
+    if (type < 0 || type >= static_cast<int>(std::size(size))) return 0;
+    return Pixels(size[type] * 0.5f);
+}
 
 StageEvent MakeStageWave(int startTimeMs, std::vector<EnemySpawnDef> members) {
 	StageEvent event;
@@ -201,167 +311,559 @@ void BuildStage1Waves(std::vector<StageEvent>& events) {
 	events.push_back(waitForClear);
 }
 
+// 256 / 257 创建的子敌机有独立坐标与帧龄。先推进 281，再执行本帧的发射指令。
+struct Emitter {
+    Point position;
+    int age = 0;
+
+    explicit Emitter(Point start) : position(start) {}
+    void moveTo(Point target, int frames);
+    void advance();
+
+private:
+    Point from, to;
+    int duration = 0, elapsed = 0;
+};
+
+void Emitter::moveTo(Point target, int frames) {
+    from = position;
+    to = target;
+    elapsed = 0;
+    duration = frames;
+    if (frames <= 0) position = target;
+}
+
+void Emitter::advance() {
+    ++age;
+    if (elapsed >= duration) return;
+    const float t = static_cast<float>(++elapsed) / duration;
+    position.x = from.x + (to.x - from.x) * t;
+    position.y = from.y + (to.y - from.y) * t;
+}
+
+constexpr float pi = 3.14159274f;
+
+// 0x44bb90。局部种子让重开关卡时能按帧复查同一组偏移和走位。
+struct EclRandom {
+    std::uint16_t seed = 0x10;
+
+    std::uint32_t next16() {
+        const auto value = static_cast<std::uint16_t>((seed ^ 0x9630) - 0x6553);
+        seed = static_cast<std::uint16_t>((value << 2) | (value >> 14));
+        return seed;
+    }
+    double unit() {
+        const auto high = next16() << 16;
+        return (high | next16()) / 4294967296.0;
+    }
+    float signedUnit() { return static_cast<float>(unit() * 2 - 1); }
+    float angle() { return signedUnit() * pi; }
+};
+
+float wrap(float angle) {
+    return std::remainder(angle, 2 * pi);
+}
+
+// 402 的两个操作数先映射到 bullet.anm 脚本，按脚本的 interrupt 2 选常态帧。
+SpawnDesc shot(Point pos, int type, int color, float angle, float speed, int ways = 1) {
+    SpawnDesc d;
+    d.bulletType = type;
+    switch (BulletScript(type, color)) {
+    case 82: d.style = BulletStyle::BALL_RED; break;
+    case 86: d.style = BulletStyle::BALL_BLUE; break;
+    case 102: d.style = BulletStyle::RICE_CYAN; break;
+    case 106: d.style = BulletStyle::RICE_GREEN; break;
+    case 130: d.style = BulletStyle::SCALE_RED; break;
+    case 134: d.style = BulletStyle::SCALE_CYAN; break;
+    case 278: d.style = BulletStyle::ORB_BLUE; break;
+    case 373: d.style = BulletStyle::ANIM_18; break;
+    case 374: d.style = BulletStyle::ANIM_25; break;
+    default: d.count = 0; return d;
+    }
+    d.x = ScreenX(pos.x);
+    d.y = ScreenY(pos.y);
+    d.aim = AimMode::Circle;
+    d.count = ways;
+    d.angle = angle;
+    d.speed = Pixels(speed);
+    return d;
+}
+
+struct Battle {
+    Barrage* barrage;
+    const Role* player;
+    EclRandom random;
+    Point boss, start;
+    int moveAge = 0, moveDuration = 0;
+    float moveAngle = 0, moveSpeed = 0;
+
+    explicit Battle(const StageHooks& hooks) : barrage(hooks.barrage), player(hooks.player) {}
+
+    Point target() const {
+        return player ? FromScreen(player->x, player->y) : kPlayerStart;
+    }
+    void fire(const SpawnDesc& d) const {
+        if (barrage) barrage->SpawnPattern(ShotPattern(d), {});
+    }
+    void place(Enemy& enemy) const {
+        enemy.x = ScreenX(boss.x);
+        enemy.y = ScreenY(boss.y);
+    }
+    // 281 模式 4 的插值是 1-(1-t)^2。
+    void enter(Enemy& enemy, int frame, float y, int duration = 60) {
+        if (frame == 0) start = FromScreen(enemy.x, enemy.y);
+        const float t = 1.0f - static_cast<float>(frame) / duration;
+        boss = {start.x * t * t, y + (start.y - y) * t * t};
+        enemy.setAction(frame < duration ? 1 : 0);
+        place(enemy);
+    }
+    // 292 根据 324 的活动范围和自机位置抽取方向，速度从指定值线性减至零。
+    void startMove(int frames, float speed) {
+        const bool right = boss.x < -70 || (boss.x <= 70 && boss.x < target().x);
+        const float spread = std::abs(boss.x) > 70 ? pi / 3 : pi / 2;
+        moveAngle = wrap((right ? 0 : pi) + random.signedUnit() * spread);
+        if (boss.y < 80) moveAngle = std::abs(moveAngle);
+        if (boss.y > 112) moveAngle = -std::abs(moveAngle);
+        moveSpeed = speed;
+        moveAge = 0;
+        moveDuration = frames;
+    }
+    void move(Enemy& enemy) {
+        if (moveAge >= moveDuration) return;
+        const float speed = moveSpeed * (1 - static_cast<float>(++moveAge) / moveDuration);
+        boss = boss.offset(moveAngle, speed);
+        boss.x = std::clamp(boss.x, -140.0f, 140.0f);
+        boss.y = std::clamp(boss.y, 64.0f, 128.0f);
+        enemy.setAction(moveAge < moveDuration ? 1 : 0);
+        place(enemy);
+    }
+};
+
+// Boss1Dummy 和 BossCard3Dummy 共用同一条五边路径与变换链。
+struct StarPattern {
+    int color;
+    float radius, releaseSpeed, angleStep;
+};
+constexpr StarPattern openingStar{6, 48, 3, 0.0654499978f};
+constexpr StarPattern blueStar{6, 64, 4, 0.0245440006f};
+constexpr StarPattern redStar{2, 48, 3, -0.130899996f};
+
+struct StarEmitter : Emitter {
+    StarPattern pattern;
+    int direction;
+    float vertex, aim, accelerationAngle = 0;
+
+    // 256 复制父机的浮点变量 0，280 跳到起始顶点，404 在该点读取一次 -9989。
+    StarEmitter(Point boss, Point player, float initialAngle, int sign, StarPattern pattern = openingStar)
+        : Emitter(boss.offset(initialAngle, pattern.radius)), pattern(pattern), direction(sign),
+          vertex(initialAngle), aim(position.aim(player)) {}
+
+    void tick(const Battle& battle) {
+        if (age == 50) return;
+        if (age % 10 == 0) {
+            vertex += direction * 2.51327395f;
+            moveTo(battle.boss.offset(vertex, pattern.radius), 10);
+            accelerationAngle = vertex;
+        }
+        advance();
+        auto d = shot(position, 2, pattern.color, aim, 0.001f, 5);
+        if (direction < 0) d.aim = AimMode::OffsetCircle; // 407 0 5
+        // 409[0] 的 4 在变换分派器中跳过。[1] 设置越界宽限，[2..4] 顺序执行。
+        d.offscreenFrames = 100;
+        d.program = {
+            Xform::BrakeRelaunch(60 - (age - 1), Pixels(pattern.releaseSpeed)),
+            Xform::BrakeRelaunch(90, 0),
+            Xform::AccelerateXY(Pixels(0.015f) * std::cos(accelerationAngle),
+                                Pixels(0.015f) * std::sin(accelerationAngle), 90)
+        };
+        accelerationAngle = wrap(accelerationAngle + direction * pattern.angleStep);
+        battle.fire(d);
+    }
+};
+
+// op 15 的每个调用保留自己的 PC、等待时间和局部角度。射手坐标仍随 Boss 移动。
+struct RayTask {
+    int nextFrame, sign;
+    float angle;
+    int remaining = 20;
+
+    void tick(const Battle& battle, int frame, float offset) {
+        // 436 的 Normal 分支为 1 向 8 层。435 两端速度的差除以层数。
+        auto d = shot(battle.boss.offset(offset, 64), 2, 6, angle, 1.8f);
+        d.layers = 8;
+        d.speedStep = Pixels((1.5f - 1.8f) / d.layers);
+        d.angleStep = sign * 0.0280499347f;
+        angle = wrap(angle - sign * 0.261799008f);
+        battle.fire(d);
+        nextFrame = frame + 30;
+        --remaining;
+    }
+};
+
+struct Boss1 : Battle {
+    using Battle::Battle;
+    std::vector<StarEmitter> stars;
+    std::vector<RayTask> rays;
+
+    void operator()(Enemy& enemy, int frame) {
+        if (frame <= 0) {
+            enter(enemy, frame + 60, 112);
+            return;
+        }
+        move(enemy);
+        if (frame == 20) {
+            enemy.setAction(2); // 269
+            const auto playerPos = target();
+            const float inherited = boss.aim(playerPos);
+            stars.emplace_back(boss, playerPos, inherited, +1);
+            stars.emplace_back(boss, playerPos, inherited, -1);
+        }
+        if (frame > 20 && frame <= 70) {
+            for (auto& star : stars) star.tick(*this);
+        }
+        if (frame == 80) enemy.setAction(0); // 259
+        if (frame == 170) enemy.setAction(2);
+        // 368 在 Normal 回拨 60 帧。@02a4 跳回 @01f8，开场的 256 只执行一次。
+        if (frame < 230) return;
+        const int cycle = (frame - 230) % 120;
+        if (cycle == 0) {
+            enemy.setAction(2);
+            rays.push_back({frame + 1, +1, 3.14159298f});
+            rays.push_back({frame + 1 + 15, -1, 0}); // Boss1_at2 的 83 15
+        }
+        if (cycle == 60) {
+            enemy.setAction(0);
+            startMove(40, 2);
+        }
+        // 0x4500d0 把新异步任务放在链表头，0x44fd10 从下一帧开始执行。
+        for (auto it = rays.rbegin(); it != rays.rend(); ++it) {
+            if (it->nextFrame == frame) it->tick(*this, frame, random.angle());
+        }
+        rays.erase(std::remove_if(rays.begin(), rays.end(), [](const RayTask& task) {
+            return task.remaining == 0;
+        }), rays.end());
+    }
+};
+
+struct BossCard1 : Battle {
+    using Battle::Battle;
+    float rightAngle = -3.04341793f, leftAngle = -3.04341793f;
+
+    void operator()(Enemy& enemy, int frame) {
+        if (frame <= 60) enter(enemy, frame, 128);
+        if (!barrage || frame < 91) return;
+        const int t = frame - 91;
+        // at / at2 共用槽 0 的一次侧壁反射。Lunatic 只另起 at5。
+        if (t % 4 == 0) {
+            barrage->SpawnLaser(Laser::moving({boss.x - 128, boss.y}, 3, 6, leftAngle, 2, 0, 128, 0, 16, true));
+            barrage->SpawnLaser(Laser::moving({boss.x + 128, boss.y}, 3, 6, rightAngle, 2, 0, 128, 0, 16, true));
+            leftAngle = wrap(leftAngle - 0.106271997f);
+            rightAngle = wrap(rightAngle + 0.106271997f);
+        }
+        if (t % 20 == 0) {
+            const float aim = boss.aim(target());
+            fire(shot(boss, 25, 0, aim + 0.00523598772f, 2.5f));
+            fire(shot(boss, 18, 0, aim - 0.00523598772f, 2.5f));
+        }
+    }
+};
+
+// Boss2_at / at2 与 Boss3_at / at2。两个异步任务各自保留跨轮累积的角度。
+struct ScaleRings : Battle {
+    bool continuous;
+    float cyanAngle = 0, redAngle = 0;
+
+    ScaleRings(const StageHooks& hooks, bool continuous) : Battle(hooks), continuous(continuous) {}
+
+    void volley(float& angle, int color, int sign, float speed, float endSpeed) {
+        auto d = shot(boss, 5, color, angle, speed, 8);
+        d.layers = 8;
+        d.speedStep = Pixels((endSpeed - speed) / d.layers);
+        d.angleStep = sign * (continuous ? -0.018925257f : 0.018925257f);
+        fire(d);
+        angle = wrap(angle + sign * 0.196349993f);
+    }
+
+    void operator()(Enemy& enemy, int frame) {
+        if (frame == 0) boss = FromScreen(enemy.x, enemy.y);
+        move(enemy);
+        const int t = frame - (continuous ? 100 : 120);
+        if (t >= 120 && (t - 120) % 180 == 0) startMove(40, continuous ? 1.0f : 2.0f);
+        if (t < 1) return;
+        if (continuous) {
+            if ((t - 1) % 11 != 0) return;
+            volley(redAngle, 2, -1, 3.6f, 3.1f);
+            volley(cyanAngle, 6, +1, 3.0f, 2.6f);
+        } else {
+            // 每组八发，相隔 10 帧。红色在组前等待 60 帧，青色在组后等待。
+            const int step = (t - 1) % 140;
+            if (step % 10 != 0) return;
+            if (step >= 60) volley(redAngle, 2, -1, 3.4f, 2.9f);
+            if (step < 80) volley(cyanAngle, 6, +1, 2.8f, 2.4f);
+        }
+    }
+};
+
+// 257 Boss2Et_at 以绝对坐标创建，每只保留创建时的相位与长度。
+struct SeaEmitter : Emitter {
+    float phase, length;
+    SeaEmitter(float y, float phase, float length) : Emitter({0, y}), phase(phase), length(length) {}
+
+    void tick(Barrage& barrage) {
+        const float wave = std::sin(phase) * 64;
+        phase = wrap(phase - 0.130899996f);
+        for (int sign : {+1, -1}) {
+            const float size = length + sign * wave;
+            if (size <= 0) continue;
+            const Point source{-224.0f * sign, position.y};
+            barrage.SpawnLaser(Laser::fixed(source, 8, 6, sign > 0 ? 0 : pi, size, size,
+                                            {1, 10, 30, 1}, 32, 0));
+        }
+        position.y += 12;
+        advance();
+    }
+};
+
+struct SeaShots : Emitter {
+    float aim;
+    int volleys;
+    SeaShots(Point pos, Point player, int count) : Emitter(pos), aim(pos.aim(player)), volleys(count) {}
+
+    void tick(const Battle& battle) {
+        // 411 把加速链复制给四个槽。0、1 锁定出生时的自机，2、3 固定朝下。
+        if (age % 4 < 2) {
+            const bool first = age % 4 == 0;
+            auto aimed = first ? shot(position, 5, 2, aim, 1) : shot(position, 25, 0, aim, 1);
+            auto fan = first ? shot(position, 5, 6, pi / 2, 1, 3) : shot(position, 18, 0, pi / 2, 1, 3);
+            fan.aim = AimMode::Fan;
+            fan.angleStep = pi / 6;
+            aimed.program = fan.program = { Xform::Accelerate(Pixels(0.08f), 60) };
+            battle.fire(aimed);
+            battle.fire(fan);
+        }
+        advance();
+    }
+};
+
+struct BossCard2 : Battle {
+    using Battle::Battle;
+    float phase = 0, length = 16;
+    int count = 64;
+    std::vector<SeaEmitter> waves;
+    std::vector<SeaShots> shots;
+
+    void operator()(Enemy& enemy, int frame) {
+        if (frame <= 60) enter(enemy, frame, 128);
+        if (!barrage || frame < 90) return;
+        move(enemy);
+        if (frame == 90) phase = random.angle();
+        if (frame % 60 == 0) startMove(50, 3);
+        if (frame % 30 == 0) {
+            waves.emplace_back(static_cast<float>(random.unit() * 8), phase, length);
+            phase = wrap(phase + 0.523599029f);
+            length = (std::min)(128.0f, length + 16);
+        }
+        // BossCard2_at 的 83 120 和两次相隔 30 帧的 256。
+        if (frame >= 211 && (frame - 211) % 30 == 0) {
+            // 第二次召唤前无条件递增，下一轮开始时才检查 14 * 8。
+            if (frame > 211 && ((frame - 211) % 60 == 30 || count < 14 * 8)) ++count;
+            const float radius = static_cast<float>(random.unit() * 80);
+            shots.emplace_back(boss.offset(random.angle(), radius), target(), count / 8);
+        }
+        for (auto& wave : waves) wave.tick(*barrage);
+        waves.erase(std::remove_if(waves.begin(), waves.end(), [](const SeaEmitter& wave) {
+            return wave.position.y >= kFieldHeight;
+        }), waves.end());
+        for (auto& emitter : shots) emitter.tick(*this);
+        shots.erase(std::remove_if(shots.begin(), shots.end(), [](const SeaShots& emitter) {
+            return emitter.age >= emitter.volleys * 4;
+        }), shots.end());
+    }
+};
+
+struct BossCard3 : Battle {
+    using Battle::Battle;
+    std::vector<StarEmitter> stars;
+    float inherited = 0;
+
+    void operator()(Enemy& enemy, int frame) {
+        if (frame <= 60) enter(enemy, frame, 128);
+        if (frame < 80) return;
+        move(enemy);
+        const int cycle = (frame - 80) % 360;
+        if (cycle == 0 || cycle == 150) {
+            enemy.setAction(2);
+            const auto playerPos = target();
+            // 第二批继承第一批的顶点角度。每只使魔仍从自己的顶点重新瞄准。
+            if (cycle == 0) inherited = boss.aim(playerPos);
+            stars.clear();
+            for (const auto& pattern : {cycle == 0 ? redStar : blueStar, cycle == 0 ? blueStar : redStar}) {
+                stars.emplace_back(boss, playerPos, inherited, +1, pattern);
+                stars.emplace_back(boss, playerPos, inherited, -1, pattern);
+            }
+            return;
+        }
+        for (auto& star : stars) star.tick(*this);
+        if (cycle == 60 || cycle == 210) enemy.setAction(0);
+        if (cycle == 300) {
+            enemy.setAction(2);
+            startMove(40, 2);
+        }
+    }
+};
+
+// BossCard4_at 的 78 在跳转前将局部计数减一。循环体读到 339..0，
+// 奇数直接继续，偶数执行 83 1，所以每帧铺两颗，分别保存各自的等待时间。
+struct WindSpiral {
+    float positionAngle = 0, step = 0, heading = 0;
+    int color = 0;
+    float radius = 32;
+    int remaining = 0;
+
+    void tick(const Battle& battle) {
+        while (remaining > 0) {
+            --remaining;
+            const Point origin = battle.boss.offset(positionAngle, radius);
+            positionAngle = wrap(positionAngle + step);
+            heading = wrap(heading + step);
+            radius += 0.5f;
+            auto d = shot(origin, 3, color, heading, 0.1f);
+            // 0x8000 在计时器归零的帧清位，下一帧才开始沿出射方向加速。
+            d.program = {Xform::Wait(remaining + 1), Xform::Accelerate(Pixels(0.02f), 90)};
+            battle.fire(d);
+            if (remaining % 2 == 0) return;
+        }
+    }
+};
+
+struct BossCard4 : Battle {
+    using Battle::Battle;
+    WindSpiral spiral;
+
+    void operator()(Enemy& enemy, int frame) {
+        if (frame <= 90) enter(enemy, frame, 224, 90);
+        if (frame < 150) return;
+        const int cycle = (frame - 150) % 382;
+        // 两次 15 的间隔为 170+16、180+16，子任务从调用的下一帧执行。
+        spiral.tick(*this);
+        if (cycle == 0 || cycle == 186) {
+            enemy.setAction(0);
+            const float a = random.angle();
+            if (cycle == 0) {
+                spiral = {a, 3.8832221f, a - pi / 2, 6, 32, 340};
+            } else {
+                // 两个 [-1] 按栈顶顺序取出，分别是位置角和出射角。
+                spiral = {a + pi / 2, -3.8832221f, a + pi, 10, 32, 340};
+            }
+        }
+        if (cycle == 170 || cycle == 366) enemy.setAction(2);
+        // at2 只启动一次，跨螺旋周期连续计时。
+        if (frame >= 337 && (frame - 337) % 50 == 0)
+            fire(shot(boss, 12, 3, boss.aim(target()), 1.5f, 16));
+    }
+};
 } // namespace
 
-void BuildSanaePhases(std::vector<BossPhase>& phases) {
-	// 复刻《东方风神录》Normal 难度 5 面 Boss 东风谷早苗（3 非符 + 4 符卡，共 7 阶段）。
-	// Phase 1（Boss1，一非）：蓝色五芒星（Boss1Dummy）+ 对转蓝色小玉射线（Boss1_at/at2）。
-	BossPhase p1(2300, 70000, Moves::bossEnter(80.0f), false, 0, 1800);
-	p1.tasks.push_back(BarrageTask(
-		BulletPatterns::Th10Pentagram(175.0f, 2.2f, 0.015f, 1100, 32, +1, BulletStyle::TH10_BALL_BLUE),
-		4800, 32, 22));
-	BarrageTask p1StreamCw(BulletPatterns::Th10CurvedStream(6, 3.0f, 0.016f, 45, +1, BulletStyle::TH10_BALL_BLUE), 340);
-	p1StreamCw.omega = 22.5f;
-	p1StreamCw.dir = 1;
-	p1StreamCw.startDelay = FramesFromMs(400);
-	BarrageTask p1StreamCcw(BulletPatterns::Th10CurvedStream(6, 3.0f, 0.016f, 45, -1, BulletStyle::TH10_BALL_BLUE), 340);
-	p1StreamCcw.omega = 22.5f;
-	p1StreamCcw.dir = -1;
-	p1StreamCcw.startDelay = FramesFromMs(570);
-	p1.tasks.push_back(p1StreamCw);
-	p1.tasks.push_back(p1StreamCcw);
-	// 保留 50% 血量阈值触发器（用于 Stage 3 验收）：追加一波红色环形弹，不重置血量。
-	p1.addTrigger(0.5f, [](Enemy& boss) {
-		BarrageTask extraRing(BulletPatterns::Ring(2.6f, 0, 16, BulletStyle::TH10_BALL_RED), 2200);
-		extraRing.startDelay = 0;
-		boss.AddTask(extraRing);
-	});
-	phases.push_back(std::move(p1));
+namespace SpiritStrike {
 
-	// Phase 2（BossCard1，符卡 1，spellID=61）：奇迹「白昼客星」
-	BossPhase p2(2400, 70000, Moves::MoveTo(CentralX, TopEdge + 165.0f, 80.0f), true, 61, 1500);
-	p2.spellName = L"奇迹「白昼客星」";
-	p2.spellBonus = 1000000;
-	BarrageTask c1Pentagram(
-		BulletPatterns::Th10Pentagram(185.0f, 1.15f, 0.008f, 950, 3, +1, BulletStyle::TH10_LASER_CYAN),
-		4600, 3, 18);
-	c1Pentagram.omega = 15.0f;
-	BarrageTask c1ScaleCw(BulletPatterns::Th10CurvedStream(8, 2.2f, 0.026f, 55, +1, BulletStyle::TH10_SCALE_CYAN), 520);
-	c1ScaleCw.omega = 7.5f;
-	c1ScaleCw.dir = 1;
-	BarrageTask c1ScaleCcw(BulletPatterns::Th10CurvedStream(8, 2.2f, 0.026f, 55, -1, BulletStyle::TH10_SCALE_CYAN), 520);
-	c1ScaleCcw.omega = 7.5f;
-	c1ScaleCcw.dir = -1;
-	c1ScaleCcw.startDelay = FramesFromMs(260);
-	BarrageTask c1Stars(BulletPatterns::Th10LayeredRing(6, 1, 1.85f, 1.85f, 0.0f, 0.0f, BulletStyle::TH10_STAR_BLUE), 2100);
-	c1Stars.omega = 18.0f;
-	c1Stars.startDelay = FramesFromMs(600);
-	p2.tasks.push_back(c1Pentagram);
-	p2.tasks.push_back(c1ScaleCw);
-	p2.tasks.push_back(c1ScaleCcw);
-	p2.tasks.push_back(c1Stars);
-	phases.push_back(std::move(p2));
+// bullet.anm 400 的判定圈独立于 394、395 的可见光环，0x405750 读取父动画的 Y 缩放。
+float HitRadius(int frame) {
+    const float t = 1.0f - (std::min)(1.0f, frame / 120.0f);
+    return kRadius - (kRadius - 16.0f) * t * t * t * t;
+}
 
-	// Phase 3（Boss2，二非）：青/红分层 8 向鳞弹交替扫射（Boss2_at / Boss2_at2）。
-	BossPhase p3(2400, 70000, Moves::BurstWaypointPatrol({
-		{ CentralX, TopEdge + 145.0f },
-		{ LeftEdge + WIDTH * 0.28f, TopEdge + 175.0f },
-		{ LeftEdge + WIDTH * 0.72f, TopEdge + 175.0f }
-		}, 2000, 900, true), false, 0, 1500);
-	BarrageTask p3Cyan(BulletPatterns::Th10LayeredRing(8, 5, 2.2f, 4.1f, 0.0f, 0.019f, BulletStyle::TH10_SCALE_CYAN), 240, 3, 70);
-	p3Cyan.omega = 11.25f;
-	p3Cyan.dir = 1;
-	BarrageTask p3Red(BulletPatterns::Th10LayeredRing(8, 5, 2.7f, 4.7f, 0.0f, -0.019f, BulletStyle::TH10_SCALE_RED), 240, 3, 70);
-	p3Red.omega = 11.25f;
-	p3Red.dir = -1;
-	p3Red.startDelay = FramesFromMs(600);
-	p3.tasks.push_back(p3Cyan);
-	p3.tasks.push_back(p3Red);
-	phases.push_back(std::move(p3));
+std::array<Ring, 6> Rings(int frame) {
+    // 394、395 各用四次、三次减速，在第 60 帧合拢，最后 20 帧淡出。
+    const float t = 1.0f - (std::min)(1.0f, frame / 60.0f);
+    const float cubic = t * t * t;
+    const float quartic = cubic * t;
+    const float alpha = (std::min)(1.0f, (kFrames - frame) / 20.0f);
+    const float angle = frame * pi / 10;
+    std::array<Ring, 6> rings{};
+    rings[0] = {kRadius - (kRadius - 16) * quartic, 32 - 16 * quartic, -angle, alpha, false};
+    rings[1] = {kRadius - (kRadius - 16) * cubic, 16, angle, alpha, false};
 
-	// Phase 4（BossCard2，符卡 2，spellID=65）：开海「割海成路之日」
-	BossPhase p4(2500, 70000, Moves::MoveTo(CentralX, TopEdge + 165.0f, 80.0f), true, 65, 1500);
-	p4.spellName = L"开海「割海成路之日」";
-	p4.spellBonus = 1000000;
-	BarrageTask c2Beams(
-		BulletPatterns::Th10PartingSeaWave(2.2f, 0.045f, 4, 88.0f, BulletStyle::TH10_BEAM_CYAN, BulletStyle::TH10_STAR_GREEN),
-		2200);
-	c2Beams.omega = 12.0f;
-	BarrageTask c2RedWave(
-		BulletPatterns::Th10PartingSeaWave(1.85f, 0.045f, 9, 82.0f, BulletStyle::TH10_SCALE_RED, BulletStyle::TH10_STAR_GREEN),
-		780);
-	c2RedWave.omega = 10.0f;
-	c2RedWave.startDelay = FramesFromMs(300);
-	BarrageTask c2CyanWave(
-		BulletPatterns::Th10PartingSeaWave(1.85f, 0.045f, 8, 86.0f, BulletStyle::TH10_SCALE_CYAN, BulletStyle::TH10_STAR_BLUE),
-		900);
-	c2CyanWave.omega = -10.0f;
-	c2CyanWave.startDelay = FramesFromMs(650);
-	BarrageTask c2Aim(BulletPatterns::Aimed(3.2f, 52, 2, BulletStyle::TH10_STAR_SMALL_CYAN), 1800);
-	p4.tasks.push_back(c2Beams);
-	p4.tasks.push_back(c2RedWave);
-	p4.tasks.push_back(c2CyanWave);
-	p4.tasks.push_back(c2Aim);
-	phases.push_back(std::move(p4));
+    // 396、397 从第 0、10、20、30 帧交替起转。
+    for (int i = 0; i < 4; ++i) {
+        const int age = frame - i * 10;
+        if (age < 0 || age >= 60) continue;
+        const float remaining = 1.0f - age / 60.0f;
+        rings[i + 2] = {200 - 184 * remaining * remaining, 16,
+                        age * (i % 2 ? -pi : pi) / 30, (std::min)(1.0f, 3 * remaining), true};
+    }
+    return rings;
+}
 
-	// Phase 5（Boss3，三非）：更高速的对转分层 8 向青/红鳞弹（Boss3_at / Boss3_at2）。
-	BossPhase p5(2400, 70000, Moves::BurstWaypointPatrol({
-		{ CentralX, TopEdge + 145.0f },
-		{ LeftEdge + WIDTH * 0.24f, TopEdge + 180.0f },
-		{ LeftEdge + WIDTH * 0.76f, TopEdge + 180.0f }
-		}, 1800, 850, true), false, 0, 1500);
-	BarrageTask p5Cyan(BulletPatterns::Th10LayeredRing(8, 6, 2.3f, 4.6f, 0.0f, -0.022f, BulletStyle::TH10_SCALE_CYAN), 210, 4, 60);
-	p5Cyan.omega = 11.25f;
-	p5Cyan.dir = -1;
-	BarrageTask p5Red(BulletPatterns::Th10LayeredRing(8, 6, 2.9f, 5.2f, 0.0f, 0.022f, BulletStyle::TH10_SCALE_RED), 210, 4, 60);
-	p5Red.omega = 11.25f;
-	p5Red.dir = 1;
-	p5Red.startDelay = FramesFromMs(450);
-	p5.tasks.push_back(p5Cyan);
-	p5.tasks.push_back(p5Red);
-	phases.push_back(std::move(p5));
+const std::vector<Star>& Stars() {
+    // 398、399 每帧各生成两颗星。使用独立的随机序列，避免影响 Boss 的走位和弹型。
+    static const auto stars = [] {
+        EclRandom rng;
+        std::vector<Star> result;
+        result.reserve(80 * 4);
+        for (int frame = 31; frame < 111; ++frame) {
+            for (int i = 0; i < 4; ++i) {
+                const int lifetime = 20 + static_cast<int>(rng.unit() * 15);
+                const float scale = 0.5f + 1.5f * static_cast<float>(rng.unit());
+                const float rotation = rng.angle(), spin = rng.angle() / 20;
+                result.push_back({frame, lifetime, rng.angle(), scale, rotation, spin, i % 2 == 0});
+            }
+        }
+        return result;
+    }();
+    return stars;
+}
 
-	// Phase 6（BossCard3，符卡 3，spellID=69）：准备「呼唤神风的星术仪式」
-	BossPhase p6(2600, 70000, Moves::MoveTo(CentralX, TopEdge + 165.0f, 80.0f), true, 69, 1500);
-	p6.spellName = L"准备「呼唤神风的星术仪式」";
-	p6.spellBonus = 1000000;
-	BarrageTask c3RedStar(
-		BulletPatterns::Th10Pentagram(225.0f, 2.3f, 0.015f, 1150, 32, +1, BulletStyle::TH10_BALL_RED),
-		5000, 32, 22);
-	c3RedStar.omega = 18.0f;
-	BarrageTask c3BlueStar(
-		BulletPatterns::Th10Pentagram(155.0f, 2.5f, 0.018f, 1150, 28, -1, BulletStyle::TH10_BALL_BLUE),
-		5000, 28, 24);
-	c3BlueStar.omega = 18.0f;
-	c3BlueStar.startDelay = FramesFromMs(1100);
-	BarrageTask c3StreamCw(BulletPatterns::Th10CurvedStream(6, 2.5f, 0.024f, 50, +1, BulletStyle::TH10_BALL_BLUE), 560);
-	c3StreamCw.omega = 22.5f;
-	c3StreamCw.dir = 1;
-	BarrageTask c3StreamCcw(BulletPatterns::Th10CurvedStream(6, 2.5f, 0.024f, 50, -1, BulletStyle::TH10_BALL_BLUE), 560);
-	c3StreamCcw.omega = 22.5f;
-	c3StreamCcw.dir = -1;
-	c3StreamCcw.startDelay = FramesFromMs(280);
-	p6.tasks.push_back(c3RedStar);
-	p6.tasks.push_back(c3BlueStar);
-	p6.tasks.push_back(c3StreamCw);
-	p6.tasks.push_back(c3StreamCcw);
-	phases.push_back(std::move(p6));
+} // namespace SpiritStrike
 
-	// Phase 7（BossCard4，符卡 4，spellID=73）：奇迹「神之风」
-	// Boss 下移至画面中央（TopEdge + 448.0f），发出双向黄色神风米弹螺旋 + 16 向蓝色中玉环。
-	BossPhase p7(3000, 70000, Moves::MoveTo(CentralX, TopEdge + 448.0f, 90.0f), true, 73, 1500);
-	p7.spellName = L"奇迹「神之风」";
-	p7.spellBonus = 1000000;
-	BarrageTask c4WindCw(
-		BulletPatterns::Th10KamikazeSpiral(12, 0.9f, 0.025f, 0.022f, 90, +1, BulletStyle::TH10_RICE_YELLOW),
-		220);
-	c4WindCw.omega = 22.5f;
-	c4WindCw.dir = 1;
-	BarrageTask c4WindCcw(
-		BulletPatterns::Th10KamikazeSpiral(12, 0.9f, 0.025f, 0.022f, 90, -1, BulletStyle::TH10_RICE_YELLOW),
-		220);
-	c4WindCcw.omega = 22.5f;
-	c4WindCcw.dir = -1;
-	c4WindCcw.startDelay = FramesFromMs(270);
-	BarrageTask c4OrbRing(
-		BulletPatterns::Th10LayeredRing(16, 3, 2.1f, 3.3f, 0.0f, 0.065f, BulletStyle::TH10_ORB_BLUE),
-		1280);
-	c4OrbRing.omega = 22.5f;
-	c4OrbRing.startDelay = FramesFromMs(450);
-	p7.tasks.push_back(c4WindCw);
-	p7.tasks.push_back(c4WindCcw);
-	p7.tasks.push_back(c4OrbRing);
-	phases.push_back(std::move(p7));
+void BuildSanaePhases(std::vector<BossPhase>& phases, const StageHooks& hooks) {
+    // 原作 331 写 12300，334 在剩余 2300 时切换。这里按阶段独立设置生命值。
+    BossPhase p1;
+    p1.phaseHp = 500;
+    p1.entryFrames = 60;
+    p1.durationFrames = 4200;
+    p1.invincibleFrames = p1.entryFrames + 200;
+    p1.script = Boss1(hooks);
+    phases.push_back(std::move(p1));
+
+    // stage05.ecl 的 Lunatic 分支。359 的符卡编号为脚本参数 + 难度序号 - 2。
+    BossPhase p2(500, 70000, {}, true, 64, 0);
+    p2.spellName = L"奇迹「客星璀璨夺目之夜」";
+    p2.spellBonus = 1000000;
+    p2.invincibleFrames = 90;
+    p2.script = BossCard1(hooks);
+    phases.push_back(std::move(p2));
+
+    BossPhase p3(500, 70000, {}, false, 0, 0);
+    p3.invincibleFrames = 60;
+    p3.script = ScaleRings(hooks, false);
+    phases.push_back(std::move(p3));
+
+    BossPhase p4(500, 70000, {}, true, 68, 0);
+    p4.spellName = L"开海「摩西的奇迹」";
+    p4.spellBonus = 1000000;
+    p4.invincibleFrames = 60;
+    p4.script = BossCard2(hooks);
+    phases.push_back(std::move(p4));
+
+    BossPhase p5(500, 70000, {}, false, 0, 0);
+    p5.invincibleFrames = 100;
+    p5.script = ScaleRings(hooks, true);
+    phases.push_back(std::move(p5));
+
+    BossPhase p6(500, 70000, {}, true, 72, 0);
+    p6.spellName = L"准备「召请建御名方神」";
+    p6.spellBonus = 1000000;
+    p6.invincibleFrames = 60;
+    p6.script = BossCard3(hooks);
+    phases.push_back(std::move(p6));
+
+    BossPhase p7(500, 70000, {}, true, 76, 0);
+    p7.spellName = L"大奇迹「八坂之神风」";
+    p7.spellBonus = 1000000;
+    p7.spellStartFrame = 90;
+    p7.invincibleFrames = 150;
+    p7.script = BossCard4(hooks);
+    phases.push_back(std::move(p7));
 }
 
 EnemySpawnDef MakeSanaeBossSpawn(const StageHooks& hooks) {
@@ -369,11 +871,11 @@ EnemySpawnDef MakeSanaeBossSpawn(const StageHooks& hooks) {
 	sanae.type = eType::boss;
 	sanae.bossSlot = kSanaeBossSlot;
 	sanae.spellcard = hooks.spellcard;
-	sanae.hp = 2300;
-	sanae.startX = (float)LeftEdge;
-	sanae.startY = (float)TopEdge;
+	sanae.startX = ScreenX(-144);
+	sanae.startY = ScreenY(-16);
 	sanae.onBossEvent = hooks.onBossEvent;
-	BuildSanaePhases(sanae.bossPhases);
+	BuildSanaePhases(sanae.bossPhases, hooks);
+	sanae.hp = sanae.bossPhases.front().phaseHp;
 	return sanae;
 }
 

@@ -71,6 +71,7 @@ public:
 	MotionState motionState;
 	int motionSegment;
 	int bossSlot = -1;
+	bool invulnerable = false;
 	int exitingFrames = 0;
 	Enemy(float _x = 0, float _y = 0, int _hp = 1);
 
@@ -116,6 +117,9 @@ public:
 
 	void setVx(float _vx) { vx = _vx; };	
 	void setVy(float _vy) { vy = _vy; };
-	void setAction(int state) { actionState = state; }
+	void setAction(int state) {
+        if (actionState != state) te1 = te2;
+        actionState = state;
+    }
 };
 
