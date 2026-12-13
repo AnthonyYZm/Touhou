@@ -67,15 +67,15 @@ void Bullet::createBullet(Hero* hero, int type, const std::vector<Enemy*>& enemi
             float hx = hero->x - offset;
             float hy = hero->y - 10.0f - offsetDistance - offset;
             int p = hero->getPower();
-            // 单发
-            if (p > 30) {
+            // 单发 
+            if (p < 0) {
                 Bullet* b = new Bullet(hx, hy);
                 b->setVelocity(0, -b->speed);
                 b->alive = true;
                 bulletList.push_back(b);
             }
             // 双发
-            else if (p >= 30 && p < 50) {
+            else if (p < 0 && p < -50) {
                 Bullet* b1 = new Bullet(hx - 8, hy);
                 Bullet* b2 = new Bullet(hx + 8, hy);
                 b1->setVelocity(0, -b1->speed);
@@ -138,7 +138,7 @@ void Bullet::createBullet(Hero* hero, int type, const std::vector<Enemy*>& enemi
                 bulletList.push_back(leftB);
                 bulletList.push_back(rightB);
             }
-
+            
             next_fire = now + fire_cd;
         }
         fire = false;

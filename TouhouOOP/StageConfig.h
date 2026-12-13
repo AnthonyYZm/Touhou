@@ -51,8 +51,20 @@ constexpr Point FromScreen(float x, float y) {
 }
 
 constexpr Point kPlayerStart{0, 400};
+constexpr Point kPlayerMin{-184, 32};
+constexpr Point kPlayerMax{184, 432};
+// pl00a/b/c.sht 的四档速度在读入时截断到 1/100 像素，斜向为每轴的步长。
+struct PlayerSpeed {
+    float straight, diagonal;
+};
+constexpr PlayerSpeed kPlayerFast{4.50f, 3.18f};
+constexpr PlayerSpeed kPlayerSlow{2.00f, 1.41f};
+constexpr int kDeathbombFrames = 8; // 0x425730，受击状态计数 0..7 仍能灵击。
 // 原作 0x4247f0 灵梦判定框边长为 2，0x4266b0 和 0x4267f0 使用半边长。
 constexpr float kPlayerHitHalfSize = Pixels(1.0f);
+// Boss 的 321 设置接触框，322/323 在入场期间关闭接触。
+constexpr float kSanaeContactHalfSize = Pixels(16.0f);
+constexpr int kSanaeEntryFrames = 60;
 constexpr int kBulletBirthFrames = 8;
 constexpr std::size_t kMaxLiveBarrages = 2000; // 0x4067d0 扫描 2,000 个弹位后停止。
 constexpr std::size_t kMaxLasers = 256;

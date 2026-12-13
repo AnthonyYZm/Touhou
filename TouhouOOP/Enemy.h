@@ -74,6 +74,7 @@ public:
 	bool invulnerable = false;
 	int exitingFrames = 0;
 	Enemy(float _x = 0, float _y = 0, int _hp = 1);
+	static void loadResources();
 
 	int col, frame, row, sx, sy;
 	int width, height;

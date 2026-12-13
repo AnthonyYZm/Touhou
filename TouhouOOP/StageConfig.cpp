@@ -507,7 +507,7 @@ struct Boss1 : Battle {
 
     void operator()(Enemy& enemy, int frame) {
         if (frame <= 0) {
-            enter(enemy, frame + 60, 112);
+            enter(enemy, frame + kSanaeEntryFrames, 112);
             return;
         }
         move(enemy);
@@ -819,7 +819,7 @@ void BuildSanaePhases(std::vector<BossPhase>& phases, const StageHooks& hooks) {
     // 原作 331 写 12300，334 在剩余 2300 时切换。这里按阶段独立设置生命值。
     BossPhase p1;
     p1.phaseHp = 500;
-    p1.entryFrames = 60;
+    p1.entryFrames = kSanaeEntryFrames;
     p1.durationFrames = 4200;
     p1.invincibleFrames = p1.entryFrames + 200;
     p1.script = Boss1(hooks);

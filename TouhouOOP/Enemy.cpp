@@ -35,12 +35,21 @@ std::map<eType, float> Enemy::speedMap = {
 	{eType::elf, 4.5f}
 };
 
+void Enemy::loadResources() {
+	if (resLoaded) return;
+	loadimage(&img, L"resource/enemy/enemy.png");
+	loadimage(&sanae, StageConfig::kSanaeSprite);
+	IMAGE atlas;
+	loadimage(&atlas, L"resource/barrage/etama2.png");
+	IMAGE* previous = GetWorkingImage();
+	SetWorkingImage(&atlas);
+	getimage(&imgSpellCircle, 128, 80, 128, 128);
+	SetWorkingImage(previous);
+	resLoaded = true;
+}
+
 Enemy::Enemy(float _x, float _y, int _hp) : Role(_x, _y, _hp) {
-	if (!resLoaded) {
-		loadimage(&img, L"resource/enemy/enemy.png");
-		loadimage(&sanae, StageConfig::kSanaeSprite);
-		resLoaded = true;
-	}
+	loadResources();
     hp = (_hp > 0) ? _hp : 1;
 	col = 0; frame = 0; row = 0;
 	enemyX = 0; enemyY = 0;
@@ -64,13 +73,6 @@ Enemy::Enemy(float _x, float _y, int _hp) : Role(_x, _y, _hp) {
 	exitingFrames = 0;
 	strategyVersion = 0;
 	spellAngle = 0.0f;
-    if (imgSpellCircle.getwidth() == 0) {
-        IMAGE tempImg;
-        loadimage(&tempImg, L"resource/barrage/etama2.png");
-        SetWorkingImage(&tempImg);
-        getimage(&imgSpellCircle, 128, 80, 128, 128);
-        SetWorkingImage(NULL);
-    }
 }
 
 Enemy::~Enemy() = default;

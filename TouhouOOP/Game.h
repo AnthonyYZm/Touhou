@@ -46,6 +46,9 @@ class Game {
 	StageConfig::Point spellCenter; // 灵击中心，屏幕坐标
 	int spellFrame = -1;
 	bool xPressed = false;
+	int deathbombFramesLeft = 0;
+	void LoseLife();
+	bool PlayerCollides();
 
 	bool isFullScreen = false;
 	bool escPressed = false;

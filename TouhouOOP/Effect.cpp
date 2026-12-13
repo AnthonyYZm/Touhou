@@ -15,34 +15,30 @@ namespace {
 		return static_cast<BYTE>(value);
 	}
 
+	HDC solidOverlay(COLORREF color) {
+		// 同尺寸纯色图让 GDI 直接混合，避免灵击闪光每帧拉伸单个像素。
+		static IMAGE overlay(screenWidth, screenHeight);
+		static COLORREF cachedColor = CLR_INVALID;
+		HDC hSrc = GetImageHDC(&overlay);
+		if (hSrc && cachedColor != color) {
+			if (!PatBlt(hSrc, 0, 0, screenWidth, screenHeight, color == WHITE ? WHITENESS : BLACKNESS)) return nullptr;
+			cachedColor = color;
+		}
+		return hSrc;
+	}
+
 	void drawSolidFullscreenOverlay(COLORREF color, BYTE alpha) {
 		if (alpha == 0) return;
 		HDC hDC = GetImageHDC(NULL);
-		if (hDC == nullptr) return;
-
-		static IMAGE pixelBlack(1, 1);
-		static IMAGE pixelWhite(1, 1);
-		static bool pixelsReady = false;
-		if (!pixelsReady) {
-			IMAGE* prev = GetWorkingImage();
-			SetWorkingImage(&pixelBlack);
-			putpixel(0, 0, BLACK);
-			SetWorkingImage(&pixelWhite);
-			putpixel(0, 0, WHITE);
-			SetWorkingImage(prev);
-			pixelsReady = true;
-		}
-
-		IMAGE* srcImg = (color == WHITE) ? &pixelWhite : &pixelBlack;
-		HDC hSrc = GetImageHDC(srcImg);
-		if (hSrc == nullptr) return;
+		HDC hSrc = solidOverlay(color);
+		if (!hDC || !hSrc) return;
 
 		BLENDFUNCTION bf = {};
 		bf.BlendOp = AC_SRC_OVER;
 		bf.BlendFlags = 0;
 		bf.SourceConstantAlpha = alpha;
 		bf.AlphaFormat = 0;
-		AlphaBlend(hDC, 0, 0, screenWidth, screenHeight, hSrc, 0, 0, 1, 1, bf);
+		AlphaBlend(hDC, 0, 0, screenWidth, screenHeight, hSrc, 0, 0, screenWidth, screenHeight, bf);
 	}
 }
 
@@ -554,6 +550,8 @@ void ScreenEffect::StartFlash(int durationFrames, float peakAlpha) {
 }
 
 void ScreenEffect::Clear() {
+	// 开局准备第一张符卡和灵击共用的闪白图。
+	solidOverlay(WHITE);
 	for (int i = 0; i < kMaxEntries; ++i) {
 		entries[i] = {};
 	}

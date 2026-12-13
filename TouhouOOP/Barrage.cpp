@@ -3,6 +3,7 @@
 #include "Game.h"
 
 #include <cstring>
+#include <emmintrin.h>
 #include <iterator>
 #include <map>
 #include <tuple>
@@ -54,6 +55,14 @@ namespace {
         std::vector<DWORD> pixels;
     };
 
+    // 同时缩放两个相隔 16 位的通道，保留预乘的 BGRA 格式。
+    DWORD scaleChannels(DWORD pixel, unsigned factor) {
+        constexpr DWORD mask = 0x00ff00ff;
+        const DWORD rb = ((pixel & mask) * factor >> 8) & mask;
+        const DWORD ga = (((pixel >> 8) & mask) * factor) & (mask << 8);
+        return rb | ga;
+    }
+
     Sprite makeSprite(const StageConfig::BulletAppearance& frame, int direction) {
         const auto r = frame.rect;
         const float angle = direction * (2.0f * PI / kDirectionCount);
@@ -73,29 +82,47 @@ namespace {
                 const float u = ((c * dx + s * dy) / w + 0.5f) * r.w;
                 const float v = ((c * dy - s * dx) / h + 0.5f) * r.h;
                 if (u < 0 || v < 0 || u >= r.w || v >= r.h) continue;
-                const DWORD pixel = src[(r.y + static_cast<int>(v)) * stride + r.x + static_cast<int>(u)];
+                DWORD pixel = src[(r.y + static_cast<int>(v)) * stride + r.x + static_cast<int>(u)];
+                if (!(pixel >> 24)) continue;
+                if (frame.additive) pixel = scaleChannels(pixel & 0xffffff, frame.alpha + 1);
                 sprite.pixels[y * sprite.width + x] = pixel;
             }
         }
         return sprite;
     }
 
-    // 同时缩放两个相隔 16 位的通道，保留预乘的 BGRA 格式。
-    DWORD scaleChannels(DWORD pixel, unsigned factor) {
-        constexpr DWORD mask = 0x00ff00ff;
-        const DWORD rb = ((pixel & mask) * factor >> 8) & mask;
-        const DWORD ga = (((pixel >> 8) & mask) * factor) & (mask << 8);
-        return rb | ga;
+    // ANM 66=1，各颜色通道饱和相加。预乘后的透明像素为零，可以整行处理。
+    void addLight(DWORD& dst, DWORD pixel) {
+        dst = _mm_cvtsi128_si32(_mm_adds_epu8(_mm_cvtsi32_si128(dst), _mm_cvtsi32_si128(pixel)));
     }
 
-    // ANM 66=1，各颜色通道相加并饱和。
-    void addLight(DWORD& dst, DWORD pixel) {
-        DWORD sum = 0;
-        for (int shift = 0; shift < 24; shift += 8) {
-            const DWORD value = ((pixel >> shift) & 255) + ((dst >> shift) & 255);
-            sum |= (std::min)(255ul, value) << shift;
+    void addLightRow(DWORD* dst, const DWORD* src, int count) {
+        int x = 0;
+        for (; x + 4 <= count; x += 4) {
+            const auto light = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + x));
+            auto* target = reinterpret_cast<__m128i*>(dst + x);
+            _mm_storeu_si128(target, _mm_adds_epu8(_mm_loadu_si128(target), light));
         }
-        dst = sum;
+        for (; x < count; ++x) addLight(dst[x], src[x]);
+    }
+
+    // 同一纹理像素沿激光长度覆盖一段屏幕像素，混色公式与斜向激光一致。
+    void blendSpan(DWORD* dst, int count, DWORD pixel) {
+        if (!(pixel >> 24)) return;
+        const unsigned factor = 255 - (pixel >> 24);
+        const auto color = _mm_set1_epi32(pixel);
+        const auto weight = _mm_set1_epi16(static_cast<short>(factor));
+        const auto zero = _mm_setzero_si128();
+        int x = 0;
+        for (; x + 4 <= count; x += 4) {
+            auto* target = reinterpret_cast<__m128i*>(dst + x);
+            const auto bg = _mm_loadu_si128(target);
+            const auto lo = _mm_mullo_epi16(_mm_unpacklo_epi8(bg, zero), weight);
+            const auto hi = _mm_mullo_epi16(_mm_unpackhi_epi8(bg, zero), weight);
+            const auto scaled = _mm_packus_epi16(_mm_srli_epi16(lo, 8), _mm_srli_epi16(hi, 8));
+            _mm_storeu_si128(target, _mm_add_epi32(color, scaled));
+        }
+        for (; x < count; ++x) dst[x] = pixel + scaleChannels(dst[x], factor);
     }
 
     void drawSprite(const StageConfig::BulletAppearance& frame, int direction, float x, float y) {
@@ -106,7 +133,8 @@ namespace {
         // 出生时放大的光晕只缓存 16 个朝向，常态按 128 个方向绘制。
         if (!frame.rotates) direction = 0;
         else if (frame.alpha < 255) direction = ((direction + 4) / 8 * 8) % kDirectionCount;
-        auto key = std::make_tuple(frame.sheet, r.x, r.y, r.w, r.h, frame.drawWidth, frame.drawHeight, direction);
+        auto key = std::make_tuple(frame.sheet, r.x, r.y, r.w, r.h, frame.drawWidth, frame.drawHeight,
+                                   direction, frame.alpha, frame.additive);
         static std::map<decltype(key), Sprite> cache;
         auto it = cache.find(key);
         if (it == cache.end()) it = cache.emplace(key, makeSprite(frame, direction)).first;
@@ -118,17 +146,18 @@ namespace {
         if (x0 >= x1 || y0 >= y1) return;
         auto* buffer = GetImageBuffer();
         const int stride = getwidth();
+        const auto* pixels = sprite.pixels.data();
         for (int row = y0; row < y1; ++row) {
             auto* dst = buffer + row * stride + x0;
-            const auto* src = sprite.pixels.data() + (row - top) * sprite.width + x0 - left;
+            const auto* src = pixels + (row - top) * sprite.width + (x0 - left);
+            if (frame.additive) {
+                addLightRow(dst, src, x1 - x0);
+                continue;
+            }
             for (int col = x0; col < x1; ++col, ++src, ++dst) {
-                if (!(*src >> 24)) continue;
+                if (!*src) continue;
                 const DWORD pixel = frame.alpha == 255 ? *src : scaleChannels(*src, frame.alpha + 1);
-                if (frame.additive) {
-                    addLight(*dst, pixel);
-                } else {
-                    *dst = pixel + scaleChannels(*dst, 255 - (pixel >> 24));
-                }
+                *dst = pixel + scaleChannels(*dst, 255 - (pixel >> 24));
             }
         }
     }
@@ -169,6 +198,16 @@ namespace {
         return result;
     }
 
+    struct StrikeTextures {
+        Sprite ring = makeGlowSprite(sheet(BulletSheet::Etama3), StageConfig::SpiritStrike::kRingStrip);
+        Sprite star = makeGlowSprite(sheet(BulletSheet::Etama2), StageConfig::SpiritStrike::kStarSprite);
+    };
+
+    const StrikeTextures& strikeTextures() {
+        static const StrikeTextures textures;
+        return textures;
+    }
+
     // 光环和星粒每帧都在变形，直接把纹理三角形写到后缓冲，不缓存旋转结果。
     struct GlowRenderer {
         const Sprite& texture;
@@ -185,6 +224,7 @@ namespace {
             const auto firstPixel = [](float edge) { return static_cast<int>(std::ceil(edge - 0.5f)); };
             const int top = (std::max)(TopEdge, firstPixel(a.y));
             const int bottom = (std::min)(Bottom, firstPixel(c.y));
+            const auto* pixels = texture.pixels.data();
             for (int y = top; y < bottom; ++y) {
                 const float py = y + 0.5f;
                 Vertex left = edgeAtY(a, c, py);
@@ -197,11 +237,14 @@ namespace {
                 const float dv = (right.v - left.v) * texture.height / (right.x - left.x);
                 float u = left.u * texture.width + (start + 0.5f - left.x) * du;
                 float v = left.v * texture.height + (start + 0.5f - left.x) * dv;
+                auto* dst = buffer + y * stride;
                 for (int x = start; x < end; ++x, u += du, v += dv) {
-                    const int col = std::clamp(static_cast<int>(u), 0, texture.width - 1);
-                    const int row = (std::max)(0, static_cast<int>(v)) % texture.height;
-                    const DWORD light = texture.pixels[row * texture.width + col] & tint;
-                    if (light) addLight(buffer[y * stride + x], scaleChannels(light, opacity));
+                    int col = static_cast<int>(u);
+                    if (col < 0) col = 0;
+                    if (col >= texture.width) col = texture.width - 1;
+                    const int row = v < 0 ? 0 : static_cast<int>(v) % texture.height;
+                    const DWORD light = pixels[row * texture.width + col] & tint;
+                    if (light) addLight(dst[x], scaleChannels(light, opacity));
                 }
             }
         }
@@ -212,8 +255,7 @@ void Barrage::drawSpiritStrike(StageConfig::Point center, int frame) const {
     using namespace StageConfig::SpiritStrike;
     using StageConfig::Pixels;
     GdiFlush();
-    static const auto ringTexture = makeGlowSprite(sheet(BulletSheet::Etama3), kRingStrip);
-    static const auto starTexture = makeGlowSprite(sheet(BulletSheet::Etama2), kStarSprite);
+    const auto& [ringTexture, starTexture] = strikeTextures();
     if (ringTexture.pixels.empty() || starTexture.pixels.empty()) return;
     GlowRenderer strip{ringTexture}, star{starTexture};
 
@@ -370,6 +412,29 @@ void Laser::draw(IMAGE& atlas) const {
     auto* dst = GetImageBuffer();
     const auto* src = GetImageBuffer(&atlas) + rect.y * pitch + rect.x;
     const float du = -direction.y * rect.w / w, dv = -direction.x * rect.h / h;
+    // 分海的水平束只需沿 X 扫一次 V，每个连续段共用同一纹理行。容忍 sin(π) 的舍入误差。
+    if (std::abs(direction.y) < 1e-6f) {
+        int start = static_cast<int>(left);
+        const int end = static_cast<int>(std::ceil(right));
+        float v = (1.0f - (start + 0.5f - ox) * direction.x / h) * rect.h;
+        while (start < end) {
+            const int row = static_cast<int>(std::floor(v));
+            int next = start;
+            do {
+                ++next;
+                v += dv;
+            } while (next < end && v >= row && v < row + 1);
+            if (row >= 0 && row < rect.h) {
+                for (int y = top; y < bottom; ++y) {
+                    const float u = (0.5f + (y + 0.5f - oy) * direction.x / w) * rect.w;
+                    if (u < 0 || u >= rect.w) continue;
+                    blendSpan(dst + y * stride + start, next - start, src[row * pitch + static_cast<int>(u)]);
+                }
+            }
+            start = next;
+        }
+        return;
+    }
     for (int y = top; y < bottom; ++y) {
         const float dy = y + 0.5f - oy;
         float x0 = left, x1 = right;
@@ -492,6 +557,8 @@ void Barrage::release(Barrage* bullet) {
 }
 
 void Barrage::warmPool(size_t count) {
+    // 在图形环境就绪时完成双线性采样，避免首次灵击的分配和采样尖峰。
+    strikeTextures();
     if (freeList.size() >= count) return;
     barrList.reserve(count);
     freeList.reserve(count);

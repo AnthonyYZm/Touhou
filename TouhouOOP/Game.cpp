@@ -90,8 +90,8 @@ void Game::Touhou() {
 	offBmp = CreateCompatibleBitmap(easxDC, screenWidth, screenHeight);
 	offOld = (HBITMAP)SelectObject(offDC, offBmp);
 
-	// 图形环境就绪后再预热弹幕池：构造函数会加载子弹纹理，必须在 initgraph 之后。
-	// 放在这里只执行一次，避免在 Boss 换阶段或刷波时触发分配尖峰。
+	// 图形环境就绪后一次性加载贴图，避免在 Boss 登场帧解码图片。
+	Enemy::loadResources();
 	Barr.warmPool(512);
 
 	using clock = std::chrono::high_resolution_clock;
@@ -157,6 +157,8 @@ void Game::Touhou() {
 			Effects.drawGroup(EFFECT_GROUP_BELOW_ENEMIES);
 			const auto tFx1 = clock::now();
 
+			const auto playerFrame = static_cast<std::int64_t>(worldFrame);
+			HeroControl();
 			HandleRound();
 
 			const auto tFx2 = clock::now();
@@ -166,7 +168,7 @@ void Game::Touhou() {
 			const auto tFx3 = clock::now();
 			fxMs = elapsedMs(tFx0, tFx1) + elapsedMs(tFx2, tFx3);
 
-			HeroControl();
+			Hero.draw(playerFrame, deathbombFramesLeft > 0);
 			Bullets();
 			drawUI();
 			break;
@@ -470,12 +472,17 @@ void Game::InitAILevel() {
 }
 
 void Game::HeroControl() {
-	Hero.draw(static_cast<std::int64_t>(worldFrame));
-	Hero.move(static_cast<std::int64_t>(worldFrame));
-
+	const bool pendingHit = deathbombFramesLeft > 0;
 	const bool xDown = (GetAsyncKeyState('X') & 0x8000) != 0;
 	if (xDown && !xPressed) CastSpellCard();
 	xPressed = xDown;
+
+	// 决死期间停在受击位置，最后一帧仍先接受灵击输入。
+	if (pendingHit) {
+		if (deathbombFramesLeft > 0 && --deathbombFramesLeft == 0) LoseLife();
+		return;
+	}
+	Hero.move(static_cast<std::int64_t>(worldFrame));
 }
 
 void Game::Bullets() {
@@ -618,22 +625,19 @@ void Game::UpdateItems() {
 	}
 
 	// 移动与拾取
-	float heroCx = Hero.x + Hero::getWidth() / 2;
-	float heroCy = Hero.y + Hero::getHeight() / 2;
+	constexpr float itemHalfSize = 9.0f; // Item::draw 使用 18×18，坐标为左上角。
 
 	for (auto it = items.begin(); it != items.end(); ) {
 		Item* item = *it;
 
 		// 磁力判断
-		float dx = item->x - heroCx;
-		float dy = item->y - heroCy;
+		const float dx = Hero.x - (item->x + itemHalfSize);
+		const float dy = Hero.y - (item->y + itemHalfSize);
 		if (dx * dx + dy * dy < 100 * 100) item->setMagnet(true);
 
 		// 磁力移动逻辑
 		if (item->isMagnet()) {
 			// 简单的飞向自机算法
-			float dx = heroCx - item->x;
-			float dy = heroCy - item->y;
 			float angle = atan2(dy, dx);
 			float speed = 8.0f; // 吸附速度
 			item->x += speed * cos(angle);
@@ -646,7 +650,7 @@ void Game::UpdateItems() {
 		item->draw();
 
 		// 拾取检测 
-		if (checkCircleCollide(item->x + 8, item->y + 8, 8, heroCx, heroCy, 16)) { 
+		if (checkCircleCollide(item->x + itemHalfSize, item->y + itemHalfSize, 8, Hero.x, Hero.y, 16)) {
 			Hero.addPower(1);
 			delete item;
 			it = items.erase(it);
@@ -665,14 +669,7 @@ void Game::UpdateItems() {
 
 void Game::CheckCollision() {
 
-	float heroR = (float)Hero.JudgeR - 1;
 	float bulletR = 6.0f;
-	const auto hitPlayer = [this]() {
-		Hero.hit();
-		Game::Spell.FailBonus();
-		Game::Screen.StartShake(12, 5.0f, 0.0f);
-		Game::Audio.play(L"dead");
-	};
 	auto& enemies = E.getList();
 	auto& bullets = B.bulletList;
 
@@ -752,42 +749,49 @@ void Game::CheckCollision() {
 		continue; 
 	}
 
-	// 弹幕 vs 自机 
-	if (!Hero.isInvincible()) {
-		constexpr float reimuHalfSize = StageConfig::kPlayerHitHalfSize;
-		for (auto* b : Barr.barrList) {
-			if (!b->isAlive()) continue;
-			if (b->hasBoxHitbox()) {
-				if (!b->hitsBox(Hero.x, Hero.y, reimuHalfSize)) continue;
-			} else {
-				const float barrR = StageConfig::GetBulletAppearance(b->getStyle()).hitRadius;
-				if (!checkCircleCollide(Hero.x, Hero.y, heroR, b->x, b->y, barrR)) continue;
-			}
-			hitPlayer();
-			b->alive = false;
-			break;
-		}
-		if (!Hero.isInvincible() && Barr.laserHits(Hero.x, Hero.y, reimuHalfSize)) hitPlayer();
+	if (Hero.isInvincible() || deathbombFramesLeft > 0 || !PlayerCollides()) return;
+	Spell.FailBonus();
+	if (currentState == GameState::NORMAL_PLAY && Hero.getBombs() > 0) {
+		deathbombFramesLeft = StageConfig::kDeathbombFrames;
+	} else {
+		LoseLife();
 	}
+}
 
-	// 敌人 vs 自机 
-	if (!Hero.isInvincible()) {
-		float heroR = (float)Hero.JudgeR;
+void Game::LoseLife() {
+	Hero.hit(static_cast<std::int64_t>(worldFrame));
+	Screen.StartShake(12, 5.0f, 0.0f);
+	Audio.play(L"dead");
+}
 
-		for (auto* e : E.getList()) {
-			if (e == nullptr) continue;
-			if (!e->isAlive()) continue;
+bool Game::PlayerCollides() {
+	constexpr float half = StageConfig::kPlayerHitHalfSize;
+	for (auto* b : Barr.barrList) {
+		if (!b->isAlive()) continue;
+		if (b->hasBoxHitbox()) {
+			if (!b->hitsBox(Hero.x, Hero.y, half)) continue;
+		} else {
+			const float radius = StageConfig::GetBulletAppearance(b->getStyle()).hitRadius;
+			if (!checkCircleCollide(Hero.x, Hero.y, half, b->x, b->y, radius)) continue;
+		}
+		b->alive = false;
+		return true;
+	}
+	if (Barr.laserHits(Hero.x, Hero.y, half)) return true;
 
-			float eCx = e->x;
-			float eCy = e->y;
-			float eR = (float)std::min(e->width, e->height) / 3; 
-
-			if (checkCircleCollide(Hero.x, Hero.y, heroR, eCx, eCy, eR)) {
-				hitPlayer();
-				break;
-			}
+	for (auto* e : E.getList()) {
+		if (!e || !e->isAlive()) continue;
+		if (e->type == eType::boss && e->bossSlot == StageConfig::kSanaeBossSlot) {
+			const auto age = static_cast<std::int64_t>(worldFrame) - e->birthFrame;
+			if (age < StageConfig::kSanaeEntryFrames) continue;
+			constexpr float reach = StageConfig::kSanaeContactHalfSize + half;
+			if (std::abs(Hero.x - e->x) <= reach && std::abs(Hero.y - e->y) <= reach) return true;
+		} else {
+			const float radius = std::min(e->width, e->height) / 3.0f;
+			if (checkCircleCollide(Hero.x, Hero.y, half, e->x, e->y, radius)) return true;
 		}
 	}
+	return false;
 }
 
 void Game::updateBoss() {
@@ -848,13 +852,14 @@ void Game::updateBoss() {
 
 void Game::CastSpellCard() {
 	if (spellFrame >= 0 || !Hero.tryUseBomb()) return;
+	deathbombFramesLeft = 0;
 	spellCenter = { Hero.x, Hero.y };
 	spellFrame = 0;
 	Audio.play(L"spell");
 	Spell.StartPlayerCutin();
 	Screen.StartFlash(8, 90.0f);
 
-	// Hero.move 在本帧碰撞之后检查无敌截止帧，保留受击时可能更长的无敌时间。
+	// 释放当帧就获得无敌，保留复活时可能更长的无敌时间。
 	Hero.invincible = true;
 	const auto lastFrame = static_cast<std::int64_t>(worldFrame) + StageConfig::SpiritStrike::kFrames - 1;
 	Hero.invincibleEnd = (std::max)(Hero.invincibleEnd, lastFrame);
@@ -889,8 +894,8 @@ void Game::UpdateSpellCard() {
 void Game::ResetPlayerSpell() {
 	spellFrame = -1;
 	xPressed = false;
-	Hero.invincible = false;
-	Hero.invincibleEnd = 0;
+	deathbombFramesLeft = 0;
+	Hero.resetControl();
 }
 
 void Game::DrawDebug() {

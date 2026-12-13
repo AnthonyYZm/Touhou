@@ -6,11 +6,11 @@
 class Hero : public Role {
 
 	int row;
-	int col;
 	static const int heroWidth;
 	static const int heroHeight;
 	int frame;
-	float Speed;
+	int horizontal = 0;
+	bool focused = false;
 	std::int64_t th1, th2;
 
 	int lives;
@@ -22,7 +22,7 @@ class Hero : public Role {
 
 public:
 
-	int JudgeR;
+	int JudgeR = 6; // 训练环境的圆形判定半径
 	bool invincible;
 	std::int64_t invincibleEnd;
 
@@ -31,13 +31,12 @@ public:
 	IMAGE hero;
 
 	void draw() override;
-	void draw(std::int64_t frame);
+	void draw(std::int64_t frame, bool pendingHit = false);
 	void move() override;
 	void move(std::int64_t frame);
-	void control(float speed);
-	void JudgePoint();	
+	void resetControl();
 
-	void hit(); 
+	void hit(std::int64_t frame);
 	void addPower(int p);
 	static void addScore(int s);
 	bool tryUseBomb();
