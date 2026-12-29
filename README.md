@@ -10,8 +10,7 @@
 
 [![东方弹幕原作与 TouhouOOP 实机对比，点击查看完整视频](docs/media/preview.gif)](https://raw.githubusercontent.com/AnthonyYZm/Touhou/master/docs/media/DEMO.mp4)
 
-[▶ 完整演示（MP4 · 3 分 31 秒 · 720p60 · 81 MiB）](https://raw.githubusercontent.com/AnthonyYZm/Touhou/master/docs/media/DEMO.mp4) · [Bilibili 演示视频](https://www.bilibili.com/video/BV19pZ9BJEii/?share_source=copy_web&vd_source=74410e72b595e63dc542c701a4166982)
-
+[▶ 完整演示（MP4 · 3 分 31 秒 · 720p60 · 81 MiB）](https://raw.githubusercontent.com/AnthonyYZm/Touhou/master/docs/media/DEMO.mp4) 
 ---
 
 ## 核心特性
