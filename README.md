@@ -6,7 +6,11 @@
 
 一款基于 **C++17** 与 **EasyX** 图形库开发的东方 Project 风格弹幕射击游戏（STG），在保留面向对象结构的同时吸收东方永夜抄（th08）的核心数据驱动机制，支持 **普通游玩**、**AI 自动避障演示** 与 **Gymnasium 强化学习（PPO）无菌室训练** 三种模式。
 
-- 演示视频：[Bilibili 演示视频](https://www.bilibili.com/video/BV19pZ9BJEii/?share_source=copy_web&vd_source=74410e72b595e63dc542c701a4166982)
+## 游戏演示
+
+[![东方弹幕原作与 TouhouOOP 实机对比，点击查看完整视频](docs/media/preview.gif)](https://raw.githubusercontent.com/AnthonyYZm/Touhou/master/docs/media/DEMO.mp4)
+
+[▶ 完整演示（MP4 · 3 分 31 秒 · 720p60 · 81 MiB）](https://raw.githubusercontent.com/AnthonyYZm/Touhou/master/docs/media/DEMO.mp4) · [Bilibili 演示视频](https://www.bilibili.com/video/BV19pZ9BJEii/?share_source=copy_web&vd_source=74410e72b595e63dc542c701a4166982)
 
 ---
 
